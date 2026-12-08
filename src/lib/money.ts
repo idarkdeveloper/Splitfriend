@@ -13,6 +13,7 @@ export interface Entry {
   splits: Split
   date: string
   category?: string
+  note?: string
   splitType?: SplitType
   /** Raw per-person inputs (amounts, percentages or shares) kept so an expense can be edited. */
   inputs?: Record<string, string>
@@ -133,4 +134,23 @@ export function balancesWith(entries: Entry[], groupIds: string[], me: string): 
     }
   }
   return out
+}
+
+const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+
+/** Spreadsheet export of a group's ledger: one row per entry, one share column per member. */
+export function toCsv(entries: Entry[], memberIds: string[], nameOf: (id: string) => string): string {
+  const fixed = (c: number) => (c / 100).toFixed(2)
+  const rows = [['Date', 'Type', 'Description', 'Paid by', 'Amount', ...memberIds.map(nameOf), 'Note']]
+  for (const e of entries)
+    rows.push([
+      e.date,
+      e.kind === 'payment' ? 'Payment' : 'Expense',
+      e.description,
+      nameOf(e.paidBy),
+      fixed(e.amount),
+      ...memberIds.map((id) => fixed(e.splits[id] ?? 0)),
+      e.note ?? '',
+    ])
+  return rows.map((r) => r.map(csvCell).join(',')).join('\n')
 }

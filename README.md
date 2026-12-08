@@ -4,12 +4,13 @@ A small expense-splitting web app: track shared costs in groups, see who owes wh
 
 ## Features
 
-- Groups with any number of members
-- Expenses split equally, by exact amounts, by percentages or by shares
+- Friends and groups: split with one friend directly or with a whole group
+- Expenses split equally, by exact amounts, by percentages or by shares, with categories and notes
 - Per-group balances with debt simplification (fewest payments to settle everyone)
-- Record payments to settle up; edit or delete expenses
-- Overall balance per friend across all groups, plus an activity feed
-- Selectable currency; data is saved in the browser (localStorage), no account or server
+- Settle up, remind a friend, or share a group's balances through the system share sheet
+- Search, spending totals by category and by person, and CSV export
+- Backup and restore, undo for deletes, light and dark themes, selectable currency
+- Data is saved on the device (localStorage); there is no account or server
 
 ## Develop
 

@@ -13,10 +13,16 @@ export interface Group {
   name: string
   emoji: string
   memberIds: string[]
+  /** A hidden two-person group that holds non-group expenses with one friend. */
+  direct?: boolean
 }
+
+export type Theme = 'system' | 'light' | 'dark'
 
 export interface AppState {
   currency: string
+  theme: Theme
+  onboarded: boolean
   people: Person[]
   groups: Group[]
   entries: Entry[]
@@ -31,12 +37,14 @@ export const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-function demoState(): AppState {
+export function demoState(name: string, currency: string): AppState {
   const d = today()
   return {
-    currency: 'USD',
+    currency,
+    theme: 'system',
+    onboarded: true,
     people: [
-      { id: ME, name: 'You' },
+      { id: ME, name },
       { id: 'p-maya', name: 'Maya' },
       { id: 'p-omar', name: 'Omar' },
       { id: 'p-lena', name: 'Lena' },
@@ -70,11 +78,11 @@ function demoState(): AppState {
 function load(): AppState {
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return JSON.parse(raw) as AppState
+    if (raw) return { theme: 'system', onboarded: true, ...JSON.parse(raw) } as AppState
   } catch {
-    // corrupted or unavailable storage: fall through to demo data
+    // corrupted or unavailable storage: start fresh
   }
-  return demoState()
+  return { ...emptyState('USD'), onboarded: false }
 }
 
 export function useAppState() {
@@ -89,9 +97,11 @@ export function useAppState() {
   return [state, setState] as const
 }
 
-export const emptyState = (currency: string): AppState => ({
+export const emptyState = (currency: string, name = 'You'): AppState => ({
   currency,
-  people: [{ id: ME, name: 'You' }],
+  theme: 'system',
+  onboarded: true,
+  people: [{ id: ME, name }],
   groups: [],
   entries: [],
 })
@@ -101,4 +111,34 @@ export const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'PKR', 'CAD', 'AUD', 'AED
 export const makeFormatter = (currency: string) => {
   const fmt = new Intl.NumberFormat(undefined, { style: 'currency', currency })
   return (cents: number) => fmt.format(cents / 100)
+}
+
+export const CATEGORIES = [
+  { emoji: '🧾', label: 'General' },
+  { emoji: '🛒', label: 'Groceries' },
+  { emoji: '🍽️', label: 'Eating out' },
+  { emoji: '🚗', label: 'Transport' },
+  { emoji: '🏠', label: 'Rent' },
+  { emoji: '💡', label: 'Utilities' },
+  { emoji: '🛏️', label: 'Lodging' },
+  { emoji: '🎬', label: 'Entertainment' },
+  { emoji: '✈️', label: 'Travel' },
+  { emoji: '🎁', label: 'Gifts' },
+]
+export const categoryLabel = (emoji?: string) => CATEGORIES.find((c) => c.emoji === emoji)?.label ?? 'General'
+
+export const GROUP_EMOJIS = ['👥', '🏠', '🏕️', '✈️', '🍽️', '🎉', '💼', '❤️']
+
+/** True when the parsed value looks like a Splitfriend backup. */
+export function isBackup(v: unknown): v is AppState {
+  const s = v as AppState
+  return (
+    !!s &&
+    typeof s === 'object' &&
+    typeof s.currency === 'string' &&
+    Array.isArray(s.people) &&
+    s.people.some((p) => p?.id === ME) &&
+    Array.isArray(s.groups) &&
+    Array.isArray(s.entries)
+  )
 }

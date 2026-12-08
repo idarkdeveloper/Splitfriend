@@ -1,0 +1,370 @@
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { computeSplit, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
+import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
+
+export interface Ctx {
+  state: AppState
+  money: (cents: number) => string
+  nameOf: (id: string) => string
+}
+
+export function Empty({ text, children }: { text: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <p>{text}</p>
+      {children}
+    </div>
+  )
+}
+
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="section-head">
+          <h2>{title}</h2>
+          <button className="icon-btn dark" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares' }
+
+export function ExpenseForm({
+  money,
+  nameOf,
+  group,
+  entry,
+  onSave,
+  onDelete,
+  onClose,
+}: Ctx & { group: Group; entry?: Entry; onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
+  const [description, setDescription] = useState(entry?.description ?? '')
+  const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '')
+  const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
+  const [date, setDate] = useState(entry?.date ?? today())
+  const [paidBy, setPaidBy] = useState(entry?.paidBy ?? ME)
+  const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? 'equal')
+  const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : group.memberIds)
+  const [inputs, setInputs] = useState<Record<string, string>>(entry?.inputs ?? {})
+  const [note, setNote] = useState(entry?.note ?? '')
+  const [error, setError] = useState('')
+
+  const total = parseCents(amount)
+  const participants = group.memberIds.filter((id) => included.includes(id))
+  const preview = total && total > 0 ? computeSplit(splitType, total, participants, inputs) : null
+
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!description.trim()) return setError('Add a description.')
+    if (!total || total <= 0) return setError('Enter an amount greater than zero.')
+    const result = computeSplit(splitType, total, participants, inputs)
+    if (!result.ok) return setError(result.error)
+    onSave({
+      id: entry?.id ?? uid(),
+      groupId: group.id,
+      kind: 'expense',
+      description: description.trim(),
+      amount: total,
+      paidBy,
+      splits: result.splits,
+      date,
+      category,
+      splitType,
+      inputs,
+      note: note.trim() || undefined,
+    })
+  }
+
+  return (
+    <Sheet title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="emoji-row">
+          {CATEGORIES.map((c) => (
+            <button
+              type="button"
+              key={c.emoji}
+              title={c.label}
+              aria-label={c.label}
+              aria-pressed={c.emoji === category}
+              className={c.emoji === category ? 'active' : ''}
+              onClick={() => setCategory(c.emoji)}
+            >
+              {c.emoji}
+            </button>
+          ))}
+        </div>
+        <label className="field">
+          Description
+          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
+        </label>
+        <div className="grid2">
+          <label className="field">
+            Amount
+            <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
+          </label>
+          <label className="field">
+            Date
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </label>
+        </div>
+        <div className="grid2">
+          <label className="field">
+            Paid by
+            <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
+              {group.memberIds.map((id) => (
+                <option key={id} value={id}>
+                  {nameOf(id)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            Split
+            <select value={splitType} onChange={(e) => setSplitType(e.target.value as SplitType)}>
+              {(Object.keys(SPLIT_LABELS) as SplitType[]).map((t) => (
+                <option key={t} value={t}>
+                  {SPLIT_LABELS[t]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <ul className="list plain split-list">
+          {group.memberIds.map((id) => {
+            const on = included.includes(id)
+            return (
+              <li key={id} className="row">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={() => setIncluded((cur) => (on ? cur.filter((x) => x !== id) : [...cur, id]))}
+                  />
+                  {nameOf(id)}
+                </label>
+                {on && splitType !== 'equal' && (
+                  <input
+                    className="split-input"
+                    inputMode="decimal"
+                    aria-label={`${SPLIT_LABELS[splitType]} for ${nameOf(id)}`}
+                    placeholder={splitType === 'exact' ? '0.00' : splitType === 'percent' ? '%' : 'shares'}
+                    value={inputs[id] ?? ''}
+                    onChange={(e) => setInputs((cur) => ({ ...cur, [id]: e.target.value }))}
+                  />
+                )}
+                <span className="muted share">{on && preview?.ok ? money(preview.splits[id]) : on ? '—' : ''}</span>
+              </li>
+            )
+          })}
+        </ul>
+
+        <label className="field">
+          Note (optional)
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything worth remembering" />
+        </label>
+
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button className="btn" type="submit">
+            Save
+          </button>
+          {entry && (
+            <button className="btn danger" type="button" onClick={() => onDelete(entry.id)}>
+              Delete
+            </button>
+          )}
+        </div>
+      </form>
+    </Sheet>
+  )
+}
+
+export function SettleForm({
+  nameOf,
+  group,
+  transfer,
+  onSave,
+  onClose,
+}: Ctx & { group: Group; transfer?: Transfer; onSave: (e: Entry) => void; onClose: () => void }) {
+  const [from, setFrom] = useState(transfer?.from ?? ME)
+  const [to, setTo] = useState(transfer?.to ?? group.memberIds.find((id) => id !== ME) ?? ME)
+  const [amount, setAmount] = useState(transfer ? (transfer.amount / 100).toFixed(2) : '')
+  const [error, setError] = useState('')
+
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault()
+    const cents = parseCents(amount)
+    if (from === to) return setError('Pick two different people.')
+    if (!cents || cents <= 0) return setError('Enter an amount greater than zero.')
+    onSave({
+      id: uid(),
+      groupId: group.id,
+      kind: 'payment',
+      description: 'Payment',
+      amount: cents,
+      paidBy: from,
+      splits: { [to]: cents },
+      date: today(),
+    })
+  }
+  const options = group.memberIds.map((id) => (
+    <option key={id} value={id}>
+      {nameOf(id)}
+    </option>
+  ))
+
+  return (
+    <Sheet title="Settle up" onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="grid2">
+          <label className="field">
+            Who paid
+            <select value={from} onChange={(e) => setFrom(e.target.value)}>
+              {options}
+            </select>
+          </label>
+          <label className="field">
+            Who received
+            <select value={to} onChange={(e) => setTo(e.target.value)}>
+              {options}
+            </select>
+          </label>
+        </div>
+        <label className="field">
+          Amount
+          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus />
+        </label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button className="btn" type="submit">
+            Record payment
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  )
+}
+
+export function GroupForm({
+  state,
+  group,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  state: AppState
+  group?: Group
+  onSave: (g: Group, people: AppState['people']) => void
+  onDelete: (id: string) => void
+  onClose: () => void
+}) {
+  const [name, setName] = useState(group?.name ?? '')
+  const [emoji, setEmoji] = useState(group?.emoji ?? GROUP_EMOJIS[0])
+  const [people, setPeople] = useState(state.people)
+  const [memberIds, setMemberIds] = useState<string[]>(group?.memberIds ?? [ME])
+  const [newName, setNewName] = useState('')
+  const [error, setError] = useState('')
+
+  // People who already appear in this group's expenses cannot be removed from it.
+  const locked = new Set<string>([ME])
+  if (group)
+    for (const e of state.entries.filter((e) => e.groupId === group.id)) {
+      locked.add(e.paidBy)
+      Object.keys(e.splits).forEach((id) => locked.add(id))
+    }
+
+  const addPerson = () => {
+    const n = newName.trim()
+    if (!n) return
+    const existing = people.find((p) => p.name.toLowerCase() === n.toLowerCase())
+    const person = existing ?? { id: uid(), name: n }
+    if (!existing) setPeople((cur) => [...cur, person])
+    setMemberIds((cur) => (cur.includes(person.id) ? cur : [...cur, person.id]))
+    setNewName('')
+  }
+
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!name.trim()) return setError('Give the group a name.')
+    if (memberIds.length < 2) return setError('Add at least one other person.')
+    onSave({ id: group?.id ?? uid(), name: name.trim(), emoji, memberIds }, people)
+  }
+
+  return (
+    <Sheet title={group ? 'Edit group' : 'New group'} onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="emoji-row">
+          {GROUP_EMOJIS.map((c) => (
+            <button type="button" key={c} className={c === emoji ? 'active' : ''} onClick={() => setEmoji(c)}>
+              {c}
+            </button>
+          ))}
+        </div>
+        <label className="field">
+          Group name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Trip to Lisbon" autoFocus />
+        </label>
+
+        <p className="field-label">Members</p>
+        <ul className="list plain split-list">
+          {people.map((p) => {
+            const on = memberIds.includes(p.id)
+            return (
+              <li key={p.id} className="row">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={locked.has(p.id)}
+                    onChange={() => setMemberIds((cur) => (on ? cur.filter((x) => x !== p.id) : [...cur, p.id]))}
+                  />
+                  {p.name}
+                </label>
+              </li>
+            )
+          })}
+        </ul>
+        <div className="add-person">
+          <input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addPerson()
+              }
+            }}
+            placeholder="Add a person by name"
+            aria-label="New person name"
+          />
+          <button type="button" className="btn small ghost" onClick={addPerson}>
+            Add
+          </button>
+        </div>
+
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button className="btn" type="submit">
+            Save group
+          </button>
+          {group && (
+            <button
+              className="btn danger"
+              type="button"
+              onClick={() => confirm(`Delete "${group.name}" and all its expenses?`) && onDelete(group.id)}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      </form>
+    </Sheet>
+  )
+}

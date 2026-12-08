@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, balancesWith, computeSplit, netBalances, parseCents, simplifyDebts, type Entry } from './money'
+import { allocate, balancesWith, computeSplit, netBalances, parseCents, simplifyDebts, toCsv, type Entry } from './money'
 
 const entry = (e: Partial<Entry> & Pick<Entry, 'amount' | 'paidBy' | 'splits'>): Entry => ({
   id: Math.random().toString(36),
@@ -103,5 +103,19 @@ describe('balances', () => {
   it('reports balances relative to one person', () => {
     expect(balancesWith(entries, ['g'], 'a')).toEqual({ c: 1500 })
     expect(balancesWith(entries, ['g'], 'c')).toEqual({ a: -1500 })
+  })
+})
+
+describe('toCsv', () => {
+  it('writes one row per entry and escapes commas and quotes', () => {
+    const csv = toCsv(
+      [entry({ description: 'Pizza, "large"', amount: 1000, paidBy: 'a', splits: { a: 500, b: 500 } })],
+      ['a', 'b'],
+      (id) => id.toUpperCase(),
+    )
+    expect(csv.split('\n')).toEqual([
+      'Date,Type,Description,Paid by,Amount,A,B,Note',
+      '2026-01-01,Expense,"Pizza, ""large""",A,10.00,5.00,5.00,',
+    ])
   })
 })

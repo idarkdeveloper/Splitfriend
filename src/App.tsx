@@ -1,65 +1,149 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { App as NativeApp } from '@capacitor/app'
+import { balancesWith, groupTransfers, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
+import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
+import { exportFile, isNative, shareText } from './platform'
 import {
-  balancesWith,
-  computeSplit,
-  groupTransfers,
-  netBalances,
-  parseCents,
-  type Entry,
-  type SplitType,
-  type Transfer,
-} from './lib/money'
-import { CURRENCIES, ME, emptyState, makeFormatter, today, uid, useAppState, type AppState, type Group } from './store'
+  CATEGORIES,
+  CURRENCIES,
+  ME,
+  categoryLabel,
+  demoState,
+  emptyState,
+  isBackup,
+  makeFormatter,
+  today,
+  uid,
+  useAppState,
+  type AppState,
+  type Group,
+  type Theme,
+} from './store'
 
-type Tab = 'home' | 'groups' | 'activity' | 'settings'
+type Tab = 'friends' | 'groups' | 'activity' | 'account'
+type Screen = { name: 'tabs' } | { name: 'group'; id: string } | { name: 'friend'; id: string }
 type Modal =
-  | { type: 'expense'; groupId: string; entry?: Entry }
-  | { type: 'settle'; groupId: string; transfer?: Transfer }
+  | { type: 'expense'; group: Group; entry?: Entry }
+  | { type: 'settle'; group: Group; transfer?: Transfer }
   | { type: 'group'; group?: Group }
+  | { type: 'pick' }
+  | { type: 'friend' }
   | null
+interface Toast {
+  text: string
+  undoTo?: AppState
+}
 
-const CATEGORIES = ['🧾', '🛒', '🍽️', '🚗', '🏠', '💡', '🛏️', '🎬', '✈️', '🎁']
-const GROUP_EMOJIS = ['👥', '🏠', '🏕️', '✈️', '🍽️', '🎉', '💼', '❤️']
+/** Views get the shared context plus a way to name any group, including one-to-one ones. */
+type ViewCtx = Ctx & { groupLabel: (g: Group) => string }
+
+const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 
 export default function App() {
   const [state, setState] = useAppState()
-  const [tab, setTab] = useState<Tab>('home')
-  const [openGroupId, setOpenGroupId] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('friends')
+  const [screen, setScreen] = useState<Screen>({ name: 'tabs' })
   const [modal, setModal] = useState<Modal>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = state.theme
+  }, [state.theme])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 5000)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // Android hardware back: close the sheet, then leave the detail screen, then the tab, then the app.
+  const goBack = () => {
+    if (modal) setModal(null)
+    else if (screen.name !== 'tabs') setScreen({ name: 'tabs' })
+    else if (tab !== 'friends') setTab('friends')
+    else return false
+    return true
+  }
+  const goBackRef = useRef(goBack)
+  goBackRef.current = goBack
+  useEffect(() => {
+    if (!isNative) return
+    const handle = NativeApp.addListener('backButton', () => {
+      if (!goBackRef.current()) void NativeApp.exitApp()
+    })
+    return () => void handle.then((h) => h.remove())
+  }, [])
 
   const money = useMemo(() => makeFormatter(state.currency), [state.currency])
   const nameOf = (id: string) => state.people.find((p) => p.id === id)?.name ?? 'Someone'
-  const openGroup = state.groups.find((g) => g.id === openGroupId) ?? null
+  const groupLabel = (g: Group) => (g.direct ? nameOf(otherMember(g)) : g.name)
+  const ctx: ViewCtx = { state, money, nameOf, groupLabel }
 
-  const saveEntry = (entry: Entry) =>
+  if (!state.onboarded)
+    return (
+      <Welcome
+        onStart={(name, currency, sample) => setState(sample ? demoState(name, currency) : emptyState(currency, name))}
+      />
+    )
+
+  const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
+
+  const saveEntry = (entry: Entry, group: Group) => {
+    const isNew = !state.entries.some((e) => e.id === entry.id)
     setState((s) => ({
       ...s,
-      entries: s.entries.some((e) => e.id === entry.id)
-        ? s.entries.map((e) => (e.id === entry.id ? entry : e))
-        : [...s.entries, entry],
+      groups: s.groups.some((g) => g.id === group.id) ? s.groups : [...s.groups, group],
+      entries: isNew ? [...s.entries, entry] : s.entries.map((e) => (e.id === entry.id ? entry : e)),
     }))
-  const deleteEntry = (id: string) => setState((s) => ({ ...s, entries: s.entries.filter((e) => e.id !== id) }))
-
-  const go = (t: Tab) => {
-    setTab(t)
-    setOpenGroupId(null)
+    setModal(null)
+    notify(entry.kind === 'payment' ? 'Payment recorded' : isNew ? 'Expense added' : 'Expense updated')
+  }
+  const deleteEntry = (entry: Entry) => {
+    setState((s) => ({ ...s, entries: s.entries.filter((e) => e.id !== entry.id) }))
+    setModal(null)
+    notify(entry.kind === 'payment' ? 'Payment deleted' : 'Expense deleted', state)
+  }
+  const openEntry = (entry: Entry) => {
+    const group = state.groups.find((g) => g.id === entry.groupId)
+    if (!group) return
+    if (entry.kind === 'expense') setModal({ type: 'expense', group, entry })
+    else if (confirm('Delete this payment?')) deleteEntry(entry)
   }
 
-  const ctx = { state, money, nameOf }
+  /** The hidden one-to-one group for a friend; created on first use. */
+  const directGroup = (personId: string): Group =>
+    state.groups.find((g) => g.direct && g.memberIds.includes(personId)) ?? {
+      id: uid(),
+      name: '',
+      emoji: '🤝',
+      memberIds: [ME, personId],
+      direct: true,
+    }
+
+  const share = async (title: string, text: string) => {
+    const result = await shareText(title, text)
+    if (result === 'copied') notify('Copied to clipboard')
+  }
+
+  const openGroup = screen.name === 'group' ? state.groups.find((g) => g.id === screen.id) : undefined
+  const openFriend = screen.name === 'friend' ? state.people.find((p) => p.id === screen.id) : undefined
+  const onTabs = !openGroup && !openFriend
+  const title = openGroup ? `${openGroup.emoji} ${openGroup.name}` : openFriend ? openFriend.name : 'Splitfriend'
+  const choices = state.groups.filter((g) => !g.direct).length + state.people.length - 1
 
   return (
     <div className="app">
       <header className="topbar">
-        {openGroup ? (
-          <button className="icon-btn" onClick={() => setOpenGroupId(null)} aria-label="Back">
-            ←
-          </button>
-        ) : (
+        {onTabs ? (
           <span className="logo" aria-hidden>
             ½
           </span>
+        ) : (
+          <button className="icon-btn" onClick={() => setScreen({ name: 'tabs' })} aria-label="Back">
+            ←
+          </button>
         )}
-        <h1>{openGroup ? `${openGroup.emoji} ${openGroup.name}` : 'Splitfriend'}</h1>
+        <h1>{title}</h1>
         {openGroup && (
           <button className="icon-btn" onClick={() => setModal({ type: 'group', group: openGroup })} aria-label="Edit group">
             ✎
@@ -72,35 +156,83 @@ export default function App() {
           <GroupView
             {...ctx}
             group={openGroup}
-            onAddExpense={() => setModal({ type: 'expense', groupId: openGroup.id })}
-            onEdit={(entry) => {
-              if (entry.kind === 'expense') setModal({ type: 'expense', groupId: openGroup.id, entry })
-              else if (confirm('Delete this payment?')) deleteEntry(entry.id)
+            onAddExpense={() => setModal({ type: 'expense', group: openGroup })}
+            onOpenEntry={openEntry}
+            onSettle={(transfer) => setModal({ type: 'settle', group: openGroup, transfer })}
+            onShare={share}
+            onExport={async () => {
+              const entries = state.entries.filter((e) => e.groupId === openGroup.id)
+              const result = await exportFile(
+                `${openGroup.name.replace(/[^\w-]+/g, '-')}.csv`,
+                toCsv(entries, openGroup.memberIds, nameOf),
+                'text/csv',
+              )
+              if (result === 'saved') notify('CSV downloaded')
+              if (result === 'copied') notify('Copied to clipboard')
             }}
-            onSettle={(transfer) => setModal({ type: 'settle', groupId: openGroup.id, transfer })}
           />
-        ) : tab === 'home' ? (
-          <Home {...ctx} onOpenGroups={() => go('groups')} />
+        ) : openFriend ? (
+          <FriendView
+            {...ctx}
+            personId={openFriend.id}
+            onOpenGroup={(id) => setScreen({ name: 'group', id })}
+            onAddExpense={() => setModal({ type: 'expense', group: directGroup(openFriend.id) })}
+            onOpenEntry={openEntry}
+            onSettle={(group, transfer) => setModal({ type: 'settle', group, transfer })}
+            onRemind={(cents) =>
+              share(
+                'Splitfriend reminder',
+                `Hi ${openFriend.name}, a friendly reminder that you owe me ${money(cents)}. Tracked with Splitfriend.`,
+              )
+            }
+            onRemove={() => {
+              setState((s) => ({
+                ...s,
+                people: s.people.filter((p) => p.id !== openFriend.id),
+                groups: s.groups.filter((g) => !(g.direct && g.memberIds.includes(openFriend.id))),
+              }))
+              setScreen({ name: 'tabs' })
+              notify(`${openFriend.name} removed`, state)
+            }}
+          />
+        ) : tab === 'friends' ? (
+          <Friends {...ctx} onOpen={(id) => setScreen({ name: 'friend', id })} onAdd={() => setModal({ type: 'friend' })} />
         ) : tab === 'groups' ? (
-          <Groups {...ctx} onOpen={setOpenGroupId} onNew={() => setModal({ type: 'group' })} />
+          <Groups {...ctx} onOpen={(id) => setScreen({ name: 'group', id })} onNew={() => setModal({ type: 'group' })} />
         ) : tab === 'activity' ? (
-          <Activity {...ctx} onOpen={setOpenGroupId} />
+          <Activity
+            {...ctx}
+            onOpen={(entry) => {
+              const group = state.groups.find((g) => g.id === entry.groupId)
+              if (group) setScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
+            }}
+          />
         ) : (
-          <Settings state={state} setState={setState} />
+          <Account state={state} setState={setState} notify={notify} />
         )}
       </main>
 
-      {!openGroup && (
+      {onTabs && tab !== 'account' && (
+        <button
+          className="fab"
+          aria-label="Add expense"
+          onClick={() => (choices > 0 ? setModal({ type: 'pick' }) : notify('Add a friend or a group first'))}
+        >
+          +
+        </button>
+      )}
+
+      {onTabs && (
         <nav className="tabs">
           {(
             [
-              ['home', '◐', 'Balances'],
+              ['friends', '◐', 'Friends'],
               ['groups', '▦', 'Groups'],
               ['activity', '≡', 'Activity'],
-              ['settings', '⚙', 'Settings'],
+              ['account', '⚙', 'Account'],
             ] as const
           ).map(([id, icon, label]) => (
-            <button key={id} className={tab === id ? 'active' : ''} onClick={() => go(id)}>
+            <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
               <span aria-hidden>{icon}</span>
               {label}
             </button>
@@ -108,31 +240,38 @@ export default function App() {
         </nav>
       )}
 
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.text}</span>
+          {toast.undoTo && (
+            <button
+              onClick={() => {
+                setState(() => toast.undoTo!)
+                setToast(null)
+              }}
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+
       {modal?.type === 'expense' && (
         <ExpenseForm
           {...ctx}
-          group={state.groups.find((g) => g.id === modal.groupId)!}
+          group={modal.group}
           entry={modal.entry}
-          onSave={(e) => {
-            saveEntry(e)
-            setModal(null)
-          }}
-          onDelete={(id) => {
-            deleteEntry(id)
-            setModal(null)
-          }}
+          onSave={(e) => saveEntry(e, modal.group)}
+          onDelete={() => modal.entry && deleteEntry(modal.entry)}
           onClose={() => setModal(null)}
         />
       )}
       {modal?.type === 'settle' && (
         <SettleForm
           {...ctx}
-          group={state.groups.find((g) => g.id === modal.groupId)!}
+          group={modal.group}
           transfer={modal.transfer}
-          onSave={(e) => {
-            saveEntry(e)
-            setModal(null)
-          }}
+          onSave={(e) => saveEntry(e, modal.group)}
           onClose={() => setModal(null)}
         />
       )}
@@ -149,7 +288,7 @@ export default function App() {
                 : [...s.groups, group],
             }))
             setModal(null)
-            setOpenGroupId(group.id)
+            setScreen({ name: 'group', id: group.id })
           }}
           onDelete={(id) => {
             setState((s) => ({
@@ -158,7 +297,51 @@ export default function App() {
               entries: s.entries.filter((e) => e.groupId !== id),
             }))
             setModal(null)
-            setOpenGroupId(null)
+            setScreen({ name: 'tabs' })
+            notify('Group deleted', state)
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.type === 'pick' && (
+        <Sheet title="Add expense with…" onClose={() => setModal(null)}>
+          <ul className="list plain">
+            {state.groups
+              .filter((g) => !g.direct)
+              .map((g) => (
+                <li key={g.id}>
+                  <button className="row row-btn" onClick={() => setModal({ type: 'expense', group: g })}>
+                    <span className="group-emoji">{g.emoji}</span>
+                    <span className="row-main">
+                      {g.name}
+                      <small>Group · {g.memberIds.length} members</small>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            {state.people
+              .filter((p) => p.id !== ME)
+              .map((p) => (
+                <li key={p.id}>
+                  <button className="row row-btn" onClick={() => setModal({ type: 'expense', group: directGroup(p.id) })}>
+                    <Avatar name={p.name} />
+                    <span className="row-main">
+                      {p.name}
+                      <small>Just the two of you</small>
+                    </span>
+                  </button>
+                </li>
+              ))}
+          </ul>
+        </Sheet>
+      )}
+      {modal?.type === 'friend' && (
+        <FriendForm
+          taken={state.people.map((p) => p.name.toLowerCase())}
+          onSave={(name) => {
+            setState((s) => ({ ...s, people: [...s.people, { id: uid(), name }] }))
+            setModal(null)
+            notify(`${name} added`)
           }}
           onClose={() => setModal(null)}
         />
@@ -167,19 +350,46 @@ export default function App() {
   )
 }
 
-interface Ctx {
-  state: AppState
-  money: (cents: number) => string
-  nameOf: (id: string) => string
-}
-
-function Amount({ cents, money }: { cents: number; money: Ctx['money'] }) {
-  if (cents === 0) return <span className="muted">settled up</span>
+function Welcome({ onStart }: { onStart: (name: string, currency: string, sample: boolean) => void }) {
+  const [name, setName] = useState('')
+  const [currency, setCurrency] = useState('USD')
+  const start = (sample: boolean) => onStart(name.trim() || 'You', currency, sample)
   return (
-    <span className={cents > 0 ? 'pos' : 'neg'}>
-      {cents > 0 ? 'owes you ' : 'you owe '}
-      <b>{money(Math.abs(cents))}</b>
-    </span>
+    <div className="app welcome">
+      <span className="logo big" aria-hidden>
+        ½
+      </span>
+      <h1>Splitfriend</h1>
+      <p>Split bills with friends and always know who owes whom.</p>
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          start(false)
+        }}
+      >
+        <label className="field">
+          Your name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sam" autoFocus />
+        </label>
+        <label className="field">
+          Currency
+          <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            {CURRENCIES.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+        <div className="actions">
+          <button className="btn" type="submit">
+            Get started
+          </button>
+        </div>
+        <button className="link" type="button" onClick={() => start(true)}>
+          Explore with sample data
+        </button>
+      </form>
+    </div>
   )
 }
 
@@ -192,15 +402,28 @@ function Avatar({ name }: { name: string }) {
   )
 }
 
-function Home({ state, money, nameOf, onOpenGroups }: Ctx & { onOpenGroups: () => void }) {
+function Balance({ cents, money, self }: { cents: number; money: Ctx['money']; self?: boolean }) {
+  if (cents === 0) return <span className="muted">settled up</span>
+  return (
+    <span className={cents > 0 ? 'pos' : 'neg'}>
+      {cents > 0 ? (self ? 'you are owed ' : 'owes you ') : 'you owe '}
+      <b>{money(Math.abs(cents))}</b>
+    </span>
+  )
+}
+
+function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: string) => void; onAdd: () => void }) {
   const balances = balancesWith(
     state.entries,
     state.groups.map((g) => g.id),
     ME,
   )
-  const rows = Object.entries(balances).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-  const owed = rows.reduce((s, [, v]) => s + Math.max(v, 0), 0)
-  const owe = rows.reduce((s, [, v]) => s + Math.max(-v, 0), 0)
+  const friends = state.people
+    .filter((p) => p.id !== ME)
+    .map((p) => ({ ...p, cents: balances[p.id] ?? 0 }))
+    .sort((a, b) => Math.abs(b.cents) - Math.abs(a.cents) || a.name.localeCompare(b.name))
+  const owed = friends.reduce((s, f) => s + Math.max(f.cents, 0), 0)
+  const owe = friends.reduce((s, f) => s + Math.max(-f.cents, 0), 0)
   const total = owed - owe
 
   return (
@@ -222,20 +445,23 @@ function Home({ state, money, nameOf, onOpenGroups }: Ctx & { onOpenGroups: () =
         </div>
       </section>
 
-      <h2>Friends</h2>
-      {rows.length === 0 ? (
-        <Empty text="No open balances. Add an expense in a group to get started.">
-          <button className="btn" onClick={onOpenGroups}>
-            Go to groups
-          </button>
-        </Empty>
+      <div className="section-head spaced">
+        <h2>Friends</h2>
+        <button className="btn small" onClick={onAdd}>
+          + Add friend
+        </button>
+      </div>
+      {friends.length === 0 ? (
+        <Empty text="Add a friend to start splitting expenses." />
       ) : (
         <ul className="list">
-          {rows.map(([id, cents]) => (
-            <li key={id} className="row">
-              <Avatar name={nameOf(id)} />
-              <span className="row-main">{nameOf(id)}</span>
-              <Amount cents={cents} money={money} />
+          {friends.map((f) => (
+            <li key={f.id}>
+              <button className="row row-btn" onClick={() => onOpen(f.id)}>
+                <Avatar name={f.name} />
+                <span className="row-main">{f.name}</span>
+                <Balance cents={f.cents} money={money} />
+              </button>
             </li>
           ))}
         </ul>
@@ -244,7 +470,124 @@ function Home({ state, money, nameOf, onOpenGroups }: Ctx & { onOpenGroups: () =
   )
 }
 
-function Groups({ state, money, onOpen, onNew }: Ctx & { onOpen: (id: string) => void; onNew: () => void }) {
+function FriendForm({ taken, onSave, onClose }: { taken: string[]; onSave: (name: string) => void; onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault()
+    const n = name.trim()
+    if (!n) return setError('Enter a name.')
+    if (taken.includes(n.toLowerCase())) return setError('You already have a friend with that name.')
+    onSave(n)
+  }
+  return (
+    <Sheet title="Add friend" onClose={onClose}>
+      <form onSubmit={submit}>
+        <label className="field">
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Friend's name" autoFocus />
+        </label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button className="btn" type="submit">
+            Add friend
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  )
+}
+
+function FriendView({
+  state,
+  money,
+  nameOf,
+  personId,
+  onOpenGroup,
+  onAddExpense,
+  onOpenEntry,
+  onSettle,
+  onRemind,
+  onRemove,
+}: ViewCtx & {
+  personId: string
+  onOpenGroup: (id: string) => void
+  onAddExpense: () => void
+  onOpenEntry: (e: Entry) => void
+  onSettle: (g: Group, t: Transfer) => void
+  onRemind: (cents: number) => void
+  onRemove: () => void
+}) {
+  const shared = state.groups.filter((g) => g.memberIds.includes(personId))
+  const rows = shared.map((group) => {
+    const transfer = groupTransfers(state.entries, group.id).find(
+      (t) => (t.from === ME && t.to === personId) || (t.from === personId && t.to === ME),
+    )
+    return { group, transfer, cents: transfer ? (transfer.to === ME ? transfer.amount : -transfer.amount) : 0 }
+  })
+  const total = rows.reduce((s, r) => s + r.cents, 0)
+  const open = rows.filter((r) => r.transfer)
+  const direct = shared.find((g) => g.direct)
+  const directEntries = direct ? state.entries.filter((e) => e.groupId === direct.id) : []
+  const removable = shared.every((g) => g.direct) && directEntries.length === 0
+
+  return (
+    <>
+      <section className="card">
+        <p className="friend-total">
+          <Balance cents={total} money={money} />
+        </p>
+        {open.length > 0 && (
+          <ul className="list plain">
+            {open.map(({ group, transfer, cents }) => (
+              <li key={group.id} className="row">
+                <span className="group-emoji">{group.emoji}</span>
+                {group.direct ? (
+                  <span className="row-main">Non-group expenses</span>
+                ) : (
+                  <button className="row-main link-text" onClick={() => onOpenGroup(group.id)}>
+                    {group.name}
+                  </button>
+                )}
+                <Balance cents={cents} money={money} />
+                <button className="btn small ghost" onClick={() => onSettle(group, transfer!)}>
+                  Settle
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <div className="actions">
+        <button className="btn" onClick={onAddExpense}>
+          + Add expense
+        </button>
+        {total > 0 && (
+          <button className="btn ghost" onClick={() => onRemind(total)}>
+            Remind
+          </button>
+        )}
+      </div>
+
+      <h2>Expenses with {nameOf(personId)}</h2>
+      {directEntries.length === 0 ? (
+        <Empty text="No one-to-one expenses yet. Expenses you share in groups show up in each group." />
+      ) : (
+        <EntryList entries={directEntries} state={state} money={money} nameOf={nameOf} onClick={onOpenEntry} />
+      )}
+
+      {removable && (
+        <button className="link danger-text" onClick={onRemove}>
+          Remove friend
+        </button>
+      )}
+    </>
+  )
+}
+
+function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string) => void; onNew: () => void }) {
+  const groups = state.groups.filter((g) => !g.direct)
   return (
     <>
       <div className="section-head">
@@ -253,13 +596,12 @@ function Groups({ state, money, onOpen, onNew }: Ctx & { onOpen: (id: string) =>
           + New group
         </button>
       </div>
-      {state.groups.length === 0 ? (
+      {groups.length === 0 ? (
         <Empty text="Create a group for a trip, a flat or a night out." />
       ) : (
         <ul className="list">
-          {state.groups.map((g) => {
-            const mine = balancesWith(state.entries, [g.id], ME)
-            const net = Object.values(mine).reduce((a, b) => a + b, 0)
+          {groups.map((g) => {
+            const net = Object.values(balancesWith(state.entries, [g.id], ME)).reduce((a, b) => a + b, 0)
             return (
               <li key={g.id}>
                 <button className="row row-btn" onClick={() => onOpen(g.id)}>
@@ -268,14 +610,7 @@ function Groups({ state, money, onOpen, onNew }: Ctx & { onOpen: (id: string) =>
                     {g.name}
                     <small>{g.memberIds.length} members</small>
                   </span>
-                  {net === 0 ? (
-                    <span className="muted">settled up</span>
-                  ) : (
-                    <span className={net > 0 ? 'pos' : 'neg'}>
-                      {net > 0 ? 'you are owed ' : 'you owe '}
-                      <b>{money(Math.abs(net))}</b>
-                    </span>
-                  )}
+                  <Balance cents={net} money={money} self />
                 </button>
               </li>
             )
@@ -286,34 +621,81 @@ function Groups({ state, money, onOpen, onNew }: Ctx & { onOpen: (id: string) =>
   )
 }
 
-function EntryRow({ entry, money, nameOf, onClick, groupName }: Ctx & { entry: Entry; onClick?: () => void; groupName?: string }) {
+/** Newest first, searchable list of ledger entries. */
+function EntryList({
+  entries,
+  state,
+  money,
+  nameOf,
+  onClick,
+  labelFor,
+}: Ctx & { entries: Entry[]; onClick: (e: Entry) => void; labelFor?: (e: Entry) => string | undefined }) {
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+  const sorted = [...entries].reverse().sort((a, b) => b.date.localeCompare(a.date))
+  const shown = q
+    ? sorted.filter((e) =>
+        [e.description, e.note ?? '', nameOf(e.paidBy), categoryLabel(e.category), labelFor?.(e) ?? '']
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+    : sorted
+  return (
+    <>
+      {entries.length > 3 && (
+        <input
+          className="search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search expenses"
+          aria-label="Search expenses"
+        />
+      )}
+      {shown.length === 0 ? (
+        <Empty text={`Nothing matches “${query}”.`} />
+      ) : (
+        <ul className="list">
+          {shown.map((e) => (
+            <EntryRow key={e.id} entry={e} state={state} money={money} nameOf={nameOf} label={labelFor?.(e)} onClick={() => onClick(e)} />
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry; onClick: () => void; label?: string }) {
   const isPayment = entry.kind === 'payment'
   const receiver = Object.keys(entry.splits)[0]
   const myShare = entry.splits[ME] ?? 0
   const effect = isPayment ? 0 : entry.paidBy === ME ? entry.amount - myShare : -myShare
-  const body = (
-    <>
-      <span className="group-emoji">{isPayment ? '💸' : (entry.category ?? '🧾')}</span>
-      <span className="row-main">
-        {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
-        <small>
-          {isPayment ? 'Payment' : `${nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {entry.date}
-          {groupName ? ` · ${groupName}` : ''}
-        </small>
-      </span>
-      {isPayment ? (
-        <b>{money(entry.amount)}</b>
-      ) : effect === 0 ? (
-        <span className="muted">not involved</span>
-      ) : (
-        <span className={effect > 0 ? 'pos' : 'neg'}>
-          {effect > 0 ? 'you lent ' : 'you borrowed '}
-          <b>{money(Math.abs(effect))}</b>
+  return (
+    <li>
+      <button className="row row-btn" onClick={onClick}>
+        <span className="group-emoji">{isPayment ? '💸' : (entry.category ?? '🧾')}</span>
+        <span className="row-main">
+          {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
+          <small>
+            {isPayment ? 'Payment' : `${nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {entry.date}
+            {label ? ` · ${label}` : ''}
+            {entry.note ? ` · ${entry.note}` : ''}
+          </small>
         </span>
-      )}
-    </>
+        {isPayment ? (
+          <b>{money(entry.amount)}</b>
+        ) : effect === 0 ? (
+          <span className="muted">not involved</span>
+        ) : (
+          <span className={effect > 0 ? 'pos' : 'neg'}>
+            {effect > 0 ? 'you lent ' : 'you borrowed '}
+            <b>{money(Math.abs(effect))}</b>
+          </span>
+        )}
+      </button>
+    </li>
   )
-  return <li>{onClick ? <button className="row row-btn" onClick={onClick}>{body}</button> : <div className="row">{body}</div>}</li>
 }
 
 function GroupView({
@@ -322,21 +704,40 @@ function GroupView({
   nameOf,
   group,
   onAddExpense,
-  onEdit,
+  onOpenEntry,
   onSettle,
-}: Ctx & { group: Group; onAddExpense: () => void; onEdit: (e: Entry) => void; onSettle: (t?: Transfer) => void }) {
+  onShare,
+  onExport,
+}: ViewCtx & {
+  group: Group
+  onAddExpense: () => void
+  onOpenEntry: (e: Entry) => void
+  onSettle: (t?: Transfer) => void
+  onShare: (title: string, text: string) => void
+  onExport: () => void
+}) {
+  const [section, setSection] = useState<'expenses' | 'totals'>('expenses')
   const entries = state.entries.filter((e) => e.groupId === group.id)
   const transfers = groupTransfers(state.entries, group.id)
   const net = netBalances(entries)
-  const spent = entries.filter((e) => e.kind === 'expense').reduce((s, e) => s + e.amount, 0)
-  const sorted = [...entries].reverse().sort((a, b) => b.date.localeCompare(a.date))
+
+  const summary = () =>
+    [
+      `${group.name} balances`,
+      ...(transfers.length
+        ? transfers.map((t) => `${nameOf(t.from)} owes ${nameOf(t.to)} ${money(t.amount)}`)
+        : ['Everyone is settled up.']),
+      'Tracked with Splitfriend',
+    ].join('\n')
 
   return (
     <>
       <section className="card">
         <div className="section-head">
           <h2>Who owes whom</h2>
-          <span className="muted">Total spent {money(spent)}</span>
+          <button className="btn small ghost" onClick={() => onShare(`${group.name} balances`, summary())}>
+            Share
+          </button>
         </div>
         {transfers.length === 0 ? (
           <p className="muted">Everyone is settled up 🎉</p>
@@ -375,55 +776,160 @@ function GroupView({
         <button className="btn" onClick={onAddExpense}>
           + Add expense
         </button>
-        <button className="btn ghost" onClick={() => onSettle()} disabled={group.memberIds.length < 2}>
+        <button className="btn ghost" onClick={() => onSettle()}>
           Settle up
         </button>
       </div>
 
-      <h2>Expenses</h2>
-      {sorted.length === 0 ? (
+      <div className="segments" role="tablist">
+        {(['expenses', 'totals'] as const).map((s) => (
+          <button key={s} role="tab" aria-selected={section === s} className={section === s ? 'active' : ''} onClick={() => setSection(s)}>
+            {s === 'expenses' ? 'Expenses' : 'Totals'}
+          </button>
+        ))}
+      </div>
+
+      {entries.length === 0 ? (
         <Empty text="No expenses yet. Add the first one." />
+      ) : section === 'expenses' ? (
+        <EntryList entries={entries} state={state} money={money} nameOf={nameOf} onClick={onOpenEntry} />
       ) : (
-        <ul className="list">
-          {sorted.map((e) => (
-            <EntryRow key={e.id} entry={e} state={state} money={money} nameOf={nameOf} onClick={() => onEdit(e)} />
-          ))}
-        </ul>
+        <Totals entries={entries} group={group} money={money} nameOf={nameOf} onExport={onExport} />
       )}
     </>
   )
 }
 
-function Activity({ state, money, nameOf, onOpen }: Ctx & { onOpen: (id: string) => void }) {
-  const sorted = [...state.entries].reverse().sort((a, b) => b.date.localeCompare(a.date))
+function Totals({
+  entries,
+  group,
+  money,
+  nameOf,
+  onExport,
+}: Pick<Ctx, 'money' | 'nameOf'> & { entries: Entry[]; group: Group; onExport: () => void }) {
+  const expenses = entries.filter((e) => e.kind === 'expense')
+  const total = expenses.reduce((s, e) => s + e.amount, 0)
+  const paid = (id: string) => expenses.filter((e) => e.paidBy === id).reduce((s, e) => s + e.amount, 0)
+  const shareOf = (id: string) => expenses.reduce((s, e) => s + (e.splits[id] ?? 0), 0)
+  const byCategory = CATEGORIES.map((c) => ({
+    ...c,
+    cents: expenses.filter((e) => (e.category ?? '🧾') === c.emoji).reduce((s, e) => s + e.amount, 0),
+  }))
+    .filter((c) => c.cents > 0)
+    .sort((a, b) => b.cents - a.cents)
+  const max = byCategory[0]?.cents ?? 1
+
+  return (
+    <>
+      <section className="card stats">
+        <div>
+          <span>Group spent</span>
+          <b>{money(total)}</b>
+        </div>
+        <div>
+          <span>You paid</span>
+          <b>{money(paid(ME))}</b>
+        </div>
+        <div>
+          <span>Your share</span>
+          <b>{money(shareOf(ME))}</b>
+        </div>
+      </section>
+
+      {byCategory.length > 0 && (
+        <section className="card">
+          <h2 className="flush">By category</h2>
+          {byCategory.map((c) => (
+            <div key={c.emoji} className="bar-row">
+              <span>
+                {c.emoji} {c.label}
+              </span>
+              <b>{money(c.cents)}</b>
+              <div className="bar">
+                <i style={{ width: `${(c.cents / max) * 100}%` }} />
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      <section className="card">
+        <h2 className="flush">By person</h2>
+        <table className="people-table">
+          <thead>
+            <tr>
+              <th />
+              <th>Paid</th>
+              <th>Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            {group.memberIds.map((id) => (
+              <tr key={id}>
+                <td>{nameOf(id)}</td>
+                <td>{money(paid(id))}</td>
+                <td>{money(shareOf(id))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <button className="btn ghost wide" onClick={onExport}>
+        Export as spreadsheet (CSV)
+      </button>
+    </>
+  )
+}
+
+function Activity({ state, money, nameOf, groupLabel, onOpen }: ViewCtx & { onOpen: (e: Entry) => void }) {
+  const label = (e: Entry) => {
+    const g = state.groups.find((x) => x.id === e.groupId)
+    return g ? groupLabel(g) : undefined
+  }
   return (
     <>
       <h2>Recent activity</h2>
-      {sorted.length === 0 ? (
-        <Empty text="Nothing here yet." />
+      {state.entries.length === 0 ? (
+        <Empty text="Nothing here yet. Expenses and payments will show up as you add them." />
       ) : (
-        <ul className="list">
-          {sorted.map((e) => (
-            <EntryRow
-              key={e.id}
-              entry={e}
-              state={state}
-              money={money}
-              nameOf={nameOf}
-              groupName={state.groups.find((g) => g.id === e.groupId)?.name}
-              onClick={() => onOpen(e.groupId)}
-            />
-          ))}
-        </ul>
+        <EntryList entries={state.entries} state={state} money={money} nameOf={nameOf} onClick={onOpen} labelFor={label} />
       )}
     </>
   )
 }
 
-function Settings({ state, setState }: { state: AppState; setState: (f: (s: AppState) => AppState) => void }) {
+function Account({
+  state,
+  setState,
+  notify,
+}: {
+  state: AppState
+  setState: (f: (s: AppState) => AppState) => void
+  notify: (text: string, undoTo?: AppState) => void
+}) {
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const backup = async () => {
+    const result = await exportFile(`splitfriend-backup-${today()}.json`, JSON.stringify(state, null, 2), 'application/json')
+    if (result === 'saved') notify('Backup downloaded')
+    if (result === 'copied') notify('Backup copied to clipboard')
+  }
+  const restore = async (file: File) => {
+    try {
+      const data: unknown = JSON.parse(await file.text())
+      if (!isBackup(data)) throw new Error('not a backup')
+      if (!confirm('Replace everything in the app with this backup?')) return
+      setState(() => ({ ...emptyState(data.currency), ...data, onboarded: true }))
+      notify('Backup restored', state)
+    } catch {
+      notify('That file is not a Splitfriend backup')
+    }
+  }
+
   return (
     <>
-      <h2>Settings</h2>
+      <h2>Account</h2>
       <section className="card">
         <label className="field">
           Your name
@@ -445,362 +951,49 @@ function Settings({ state, setState }: { state: AppState; setState: (f: (s: AppS
             ))}
           </select>
         </label>
+        <label className="field">
+          Appearance
+          <select value={state.theme} onChange={(e) => setState((s) => ({ ...s, theme: e.target.value as Theme }))}>
+            <option value="system">Match device</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
       </section>
+
+      <h2>Your data</h2>
       <section className="card">
-        <p className="muted">Everything is stored only in this browser. Clearing removes all groups and expenses.</p>
+        <p className="muted">Everything is stored only on this device. Keep a backup so you can restore it or move to another phone.</p>
+        <div className="actions">
+          <button className="btn ghost" onClick={backup}>
+            Back up
+          </button>
+          <button className="btn ghost" onClick={() => fileRef.current?.click()}>
+            Restore
+          </button>
+        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            if (file) void restore(file)
+            e.target.value = ''
+          }}
+        />
         <button
-          className="btn danger"
-          onClick={() => confirm('Delete all groups, people and expenses?') && setState((s) => emptyState(s.currency))}
+          className="link danger-text"
+          onClick={() => {
+            if (!confirm('Delete all friends, groups and expenses?')) return
+            setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+            notify('All data cleared', state)
+          }}
         >
           Clear all data
         </button>
       </section>
     </>
-  )
-}
-
-function Empty({ text, children }: { text: string; children?: ReactNode }) {
-  return (
-    <div className="empty">
-      <p>{text}</p>
-      {children}
-    </div>
-  )
-}
-
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="section-head">
-          <h2>{title}</h2>
-          <button className="icon-btn dark" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  )
-}
-
-const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares' }
-
-function ExpenseForm({
-  money,
-  nameOf,
-  group,
-  entry,
-  onSave,
-  onDelete,
-  onClose,
-}: Ctx & { group: Group; entry?: Entry; onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
-  const [description, setDescription] = useState(entry?.description ?? '')
-  const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '')
-  const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0])
-  const [date, setDate] = useState(entry?.date ?? today())
-  const [paidBy, setPaidBy] = useState(entry?.paidBy ?? ME)
-  const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? 'equal')
-  const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : group.memberIds)
-  const [inputs, setInputs] = useState<Record<string, string>>(entry?.inputs ?? {})
-  const [error, setError] = useState('')
-
-  const total = parseCents(amount)
-  const participants = group.memberIds.filter((id) => included.includes(id))
-  const preview = total && total > 0 ? computeSplit(splitType, total, participants, inputs) : null
-
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault()
-    if (!description.trim()) return setError('Add a description.')
-    if (!total || total <= 0) return setError('Enter an amount greater than zero.')
-    const result = computeSplit(splitType, total, participants, inputs)
-    if (!result.ok) return setError(result.error)
-    onSave({
-      id: entry?.id ?? uid(),
-      groupId: group.id,
-      kind: 'expense',
-      description: description.trim(),
-      amount: total,
-      paidBy,
-      splits: result.splits,
-      date,
-      category,
-      splitType,
-      inputs,
-    })
-  }
-
-  return (
-    <Sheet title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
-      <form onSubmit={submit}>
-        <div className="emoji-row">
-          {CATEGORIES.map((c) => (
-            <button type="button" key={c} className={c === category ? 'active' : ''} onClick={() => setCategory(c)}>
-              {c}
-            </button>
-          ))}
-        </div>
-        <label className="field">
-          Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
-        </label>
-        <div className="grid2">
-          <label className="field">
-            Amount
-            <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
-          </label>
-          <label className="field">
-            Date
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </label>
-        </div>
-        <div className="grid2">
-          <label className="field">
-            Paid by
-            <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
-              {group.memberIds.map((id) => (
-                <option key={id} value={id}>
-                  {nameOf(id)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            Split
-            <select value={splitType} onChange={(e) => setSplitType(e.target.value as SplitType)}>
-              {(Object.keys(SPLIT_LABELS) as SplitType[]).map((t) => (
-                <option key={t} value={t}>
-                  {SPLIT_LABELS[t]}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <ul className="list plain split-list">
-          {group.memberIds.map((id) => {
-            const on = included.includes(id)
-            return (
-              <li key={id} className="row">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    onChange={() => setIncluded((cur) => (on ? cur.filter((x) => x !== id) : [...cur, id]))}
-                  />
-                  {nameOf(id)}
-                </label>
-                {on && splitType !== 'equal' && (
-                  <input
-                    className="split-input"
-                    inputMode="decimal"
-                    aria-label={`${SPLIT_LABELS[splitType]} for ${nameOf(id)}`}
-                    placeholder={splitType === 'exact' ? '0.00' : splitType === 'percent' ? '%' : 'shares'}
-                    value={inputs[id] ?? ''}
-                    onChange={(e) => setInputs((cur) => ({ ...cur, [id]: e.target.value }))}
-                  />
-                )}
-                <span className="muted share">{on && preview?.ok ? money(preview.splits[id]) : on ? '—' : ''}</span>
-              </li>
-            )
-          })}
-        </ul>
-
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
-          <button className="btn" type="submit">
-            Save
-          </button>
-          {entry && (
-            <button className="btn danger" type="button" onClick={() => confirm('Delete this expense?') && onDelete(entry.id)}>
-              Delete
-            </button>
-          )}
-        </div>
-      </form>
-    </Sheet>
-  )
-}
-
-function SettleForm({
-  nameOf,
-  group,
-  transfer,
-  onSave,
-  onClose,
-}: Ctx & { group: Group; transfer?: Transfer; onSave: (e: Entry) => void; onClose: () => void }) {
-  const [from, setFrom] = useState(transfer?.from ?? ME)
-  const [to, setTo] = useState(transfer?.to ?? group.memberIds.find((id) => id !== ME) ?? ME)
-  const [amount, setAmount] = useState(transfer ? (transfer.amount / 100).toFixed(2) : '')
-  const [error, setError] = useState('')
-
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault()
-    const cents = parseCents(amount)
-    if (from === to) return setError('Pick two different people.')
-    if (!cents || cents <= 0) return setError('Enter an amount greater than zero.')
-    onSave({
-      id: uid(),
-      groupId: group.id,
-      kind: 'payment',
-      description: 'Payment',
-      amount: cents,
-      paidBy: from,
-      splits: { [to]: cents },
-      date: today(),
-    })
-  }
-  const options = group.memberIds.map((id) => (
-    <option key={id} value={id}>
-      {nameOf(id)}
-    </option>
-  ))
-
-  return (
-    <Sheet title="Settle up" onClose={onClose}>
-      <form onSubmit={submit}>
-        <div className="grid2">
-          <label className="field">
-            Who paid
-            <select value={from} onChange={(e) => setFrom(e.target.value)}>
-              {options}
-            </select>
-          </label>
-          <label className="field">
-            Who received
-            <select value={to} onChange={(e) => setTo(e.target.value)}>
-              {options}
-            </select>
-          </label>
-        </div>
-        <label className="field">
-          Amount
-          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus />
-        </label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
-          <button className="btn" type="submit">
-            Record payment
-          </button>
-        </div>
-      </form>
-    </Sheet>
-  )
-}
-
-function GroupForm({
-  state,
-  group,
-  onSave,
-  onDelete,
-  onClose,
-}: {
-  state: AppState
-  group?: Group
-  onSave: (g: Group, people: AppState['people']) => void
-  onDelete: (id: string) => void
-  onClose: () => void
-}) {
-  const [name, setName] = useState(group?.name ?? '')
-  const [emoji, setEmoji] = useState(group?.emoji ?? GROUP_EMOJIS[0])
-  const [people, setPeople] = useState(state.people)
-  const [memberIds, setMemberIds] = useState<string[]>(group?.memberIds ?? [ME])
-  const [newName, setNewName] = useState('')
-  const [error, setError] = useState('')
-
-  // People who already appear in this group's expenses cannot be removed from it.
-  const locked = new Set<string>([ME])
-  if (group)
-    for (const e of state.entries.filter((e) => e.groupId === group.id)) {
-      locked.add(e.paidBy)
-      Object.keys(e.splits).forEach((id) => locked.add(id))
-    }
-
-  const addPerson = () => {
-    const n = newName.trim()
-    if (!n) return
-    const existing = people.find((p) => p.name.toLowerCase() === n.toLowerCase())
-    const person = existing ?? { id: uid(), name: n }
-    if (!existing) setPeople((cur) => [...cur, person])
-    setMemberIds((cur) => (cur.includes(person.id) ? cur : [...cur, person.id]))
-    setNewName('')
-  }
-
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault()
-    if (!name.trim()) return setError('Give the group a name.')
-    if (memberIds.length < 2) return setError('Add at least one other person.')
-    onSave({ id: group?.id ?? uid(), name: name.trim(), emoji, memberIds }, people)
-  }
-
-  return (
-    <Sheet title={group ? 'Edit group' : 'New group'} onClose={onClose}>
-      <form onSubmit={submit}>
-        <div className="emoji-row">
-          {GROUP_EMOJIS.map((c) => (
-            <button type="button" key={c} className={c === emoji ? 'active' : ''} onClick={() => setEmoji(c)}>
-              {c}
-            </button>
-          ))}
-        </div>
-        <label className="field">
-          Group name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Trip to Lisbon" autoFocus />
-        </label>
-
-        <p className="field-label">Members</p>
-        <ul className="list plain split-list">
-          {people.map((p) => {
-            const on = memberIds.includes(p.id)
-            return (
-              <li key={p.id} className="row">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    disabled={locked.has(p.id)}
-                    onChange={() => setMemberIds((cur) => (on ? cur.filter((x) => x !== p.id) : [...cur, p.id]))}
-                  />
-                  {p.name}
-                </label>
-              </li>
-            )
-          })}
-        </ul>
-        <div className="add-person">
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                addPerson()
-              }
-            }}
-            placeholder="Add a person by name"
-            aria-label="New person name"
-          />
-          <button type="button" className="btn small ghost" onClick={addPerson}>
-            Add
-          </button>
-        </div>
-
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
-          <button className="btn" type="submit">
-            Save group
-          </button>
-          {group && (
-            <button
-              className="btn danger"
-              type="button"
-              onClick={() => confirm(`Delete "${group.name}" and all its expenses?`) && onDelete(group.id)}
-            >
-              Delete
-            </button>
-          )}
-        </div>
-      </form>
-    </Sheet>
   )
 }
