@@ -8,7 +8,6 @@ import {
   CURRENCIES,
   ME,
   categoryLabel,
-  demoState,
   emptyState,
   isBackup,
   makeFormatter,
@@ -81,9 +80,7 @@ export default function App() {
 
   if (!state.onboarded)
     return (
-      <Welcome
-        onStart={(name, currency, sample) => setState(sample ? demoState(name, currency) : emptyState(currency, name))}
-      />
+<Welcome onStart={(name, currency) => setState(emptyState(currency, name))} />
     )
 
   const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
@@ -350,10 +347,9 @@ export default function App() {
   )
 }
 
-function Welcome({ onStart }: { onStart: (name: string, currency: string, sample: boolean) => void }) {
+function Welcome({ onStart }: { onStart: (name: string, currency: string) => void }) {
   const [name, setName] = useState('')
   const [currency, setCurrency] = useState('USD')
-  const start = (sample: boolean) => onStart(name.trim() || 'You', currency, sample)
   return (
     <div className="app welcome">
       <span className="logo big" aria-hidden>
@@ -365,7 +361,7 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string, sample
         className="card"
         onSubmit={(e) => {
           e.preventDefault()
-          start(false)
+          onStart(name.trim() || 'You', currency)
         }}
       >
         <label className="field">
@@ -385,9 +381,6 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string, sample
             Get started
           </button>
         </div>
-        <button className="link" type="button" onClick={() => start(true)}>
-          Explore with sample data
-        </button>
       </form>
     </div>
   )

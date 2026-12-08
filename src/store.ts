@@ -37,48 +37,27 @@ export const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-export function demoState(name: string, currency: string): AppState {
-  const d = today()
-  return {
-    currency,
-    theme: 'system',
-    onboarded: true,
-    people: [
-      { id: ME, name },
-      { id: 'p-maya', name: 'Maya' },
-      { id: 'p-omar', name: 'Omar' },
-      { id: 'p-lena', name: 'Lena' },
-    ],
-    groups: [
-      { id: 'g-flat', name: 'Flat 4B', emoji: '🏠', memberIds: [ME, 'p-maya', 'p-omar'] },
-      { id: 'g-trip', name: 'Lake weekend', emoji: '🏕️', memberIds: [ME, 'p-maya', 'p-omar', 'p-lena'] },
-    ],
-    entries: [
-      {
-        id: 'e1', groupId: 'g-flat', kind: 'expense', description: 'Groceries', category: '🛒',
-        amount: 8640, paidBy: ME, splits: { [ME]: 2880, 'p-maya': 2880, 'p-omar': 2880 }, date: d, splitType: 'equal',
-      },
-      {
-        id: 'e2', groupId: 'g-flat', kind: 'expense', description: 'Internet bill', category: '💡',
-        amount: 6000, paidBy: 'p-maya', splits: { [ME]: 2000, 'p-maya': 2000, 'p-omar': 2000 }, date: d, splitType: 'equal',
-      },
-      {
-        id: 'e3', groupId: 'g-trip', kind: 'expense', description: 'Cabin rental', category: '🛏️',
-        amount: 42000, paidBy: 'p-lena',
-        splits: { [ME]: 10500, 'p-maya': 10500, 'p-omar': 10500, 'p-lena': 10500 }, date: d, splitType: 'equal',
-      },
-      {
-        id: 'e4', groupId: 'g-trip', kind: 'expense', description: 'Gas', category: '🚗',
-        amount: 7200, paidBy: ME, splits: { [ME]: 1800, 'p-maya': 1800, 'p-omar': 1800, 'p-lena': 1800 }, date: d, splitType: 'equal',
-      },
-    ],
-  }
+const DEMO_ENTRIES = ['e1', 'e2', 'e3', 'e4']
+const DEMO_GROUPS = ['g-flat', 'g-trip']
+const DEMO_PEOPLE = ['p-maya', 'p-omar', 'p-lena']
+
+/** Earlier versions shipped sample data. Remove it, keeping anything the user added themselves. */
+export function stripSampleData(s: AppState): AppState {
+  const entries = s.entries.filter((e) => !DEMO_ENTRIES.includes(e.id))
+  const groups = s.groups.filter((g) => !DEMO_GROUPS.includes(g.id) || entries.some((e) => e.groupId === g.id))
+  const people = s.people.filter(
+    (p) =>
+      !DEMO_PEOPLE.includes(p.id) ||
+      groups.some((g) => g.memberIds.includes(p.id)) ||
+      entries.some((e) => e.paidBy === p.id || p.id in e.splits),
+  )
+  return { ...s, entries, groups, people }
 }
 
 function load(): AppState {
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return { theme: 'system', onboarded: true, ...JSON.parse(raw) } as AppState
+    if (raw) return stripSampleData({ theme: 'system', onboarded: true, ...JSON.parse(raw) } as AppState)
   } catch {
     // corrupted or unavailable storage: start fresh
   }
