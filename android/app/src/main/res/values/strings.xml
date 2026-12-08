@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Splitfriend</string>
+    <string name="title_activity_main">Splitfriend</string>
+    <string name="package_name">app.splitfriend</string>
+    <string name="custom_url_scheme">app.splitfriend</string>
+</resources>
