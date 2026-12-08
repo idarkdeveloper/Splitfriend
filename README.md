@@ -10,7 +10,8 @@ A small expense-splitting web app: track shared costs in groups, see who owes wh
 - Settle up, remind a friend, or share a group's balances through the system share sheet
 - Search, spending totals by category and by person, and CSV export
 - Backup and restore, undo for deletes, light and dark themes, selectable currency
-- Data is saved on the device (localStorage); there is no account or server
+- Optional account: log in to keep data online and share groups and one-to-one expenses with friends
+- Works without an account too, with data saved only on the device
 
 ## Develop
 
@@ -29,3 +30,14 @@ The web app is wrapped as an Android app with [Capacitor](https://capacitorjs.co
 
 - Every push builds a debug APK on GitHub Actions: open the latest **Android APK** run under the Actions tab and download the `splitfriend-debug-apk` artifact.
 - To build locally (needs JDK 21 and the Android SDK): `npm run android`, then `cd android && ./gradlew assembleDebug`. The APK lands in `android/app/build/outputs/apk/debug/`.
+
+## Accounts and sync
+
+Sync uses a [Supabase](https://supabase.com) project (Postgres with row level security). The project address and
+publishable key are in `src/cloud.ts`; the database schema and access rules are in `supabase/schema.sql`.
+
+- A signed-in user sees the groups they are a member of, and the people and expenses in those groups.
+- Friends start as placeholders. Tapping **Invite** on a friend creates a one-time code; when the friend enters it under
+  Account, the placeholder becomes their account and they see every group and one-to-one expense it is part of.
+- Edits are uploaded as they happen and other people's changes are fetched every 15 seconds while the app is open.
+  Edits made offline are uploaded when the connection returns. If two people edit the same expense, the last save wins.

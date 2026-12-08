@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest'
+import { ME, diffRows, isEmptyDiff, mergeLocal, remapLocalIds, toLocal, toRows, type Rows } from './sync'
+
+const A = 'aaaaaaaa-0000-4000-8000-000000000001' // user ids
+const B = 'bbbbbbbb-0000-4000-8000-000000000002'
+const selfA = '10000000-0000-4000-8000-000000000001' // person rows
+const selfB = '20000000-0000-4000-8000-000000000002'
+const maya = '30000000-0000-4000-8000-000000000003' // A's placeholder, later claimed by B
+const omar = '40000000-0000-4000-8000-000000000004'
+const trip = '50000000-0000-4000-8000-000000000005'
+
+const rows = (mayaUser: string | null): Rows => ({
+  people: [
+    { id: selfA, name: 'Ali', user_id: A, created_by: A, invite_code: null },
+    { id: selfB, name: 'Maya K', user_id: B, created_by: B, invite_code: null },
+    { id: maya, name: 'Maya', user_id: mayaUser, created_by: A, invite_code: mayaUser ? null : 'ABCD2345' },
+    { id: omar, name: 'Omar', user_id: null, created_by: A, invite_code: null },
+  ],
+  groups: [{ id: trip, name: 'Trip', emoji: '✈️', direct: false }],
+  members: [selfA, maya, omar].map((person_id) => ({ group_id: trip, person_id })),
+  entries: [
+    {
+      id: '60000000-0000-4000-8000-000000000006', group_id: trip, kind: 'expense', description: 'Hotel', amount: 9000,
+      paid_by: maya, splits: { [selfA]: 3000, [maya]: 3000, [omar]: 3000 }, date: '2026-01-01',
+      category: '🛏️', split_type: 'exact', inputs: { [maya]: '30' }, note: null,
+    },
+  ],
+})
+// What user A can see before B joins: B's own row is not visible yet.
+const beforeJoin = (): Rows => ({ ...rows(null), people: rows(null).people.filter((p) => p.id !== selfB) })
+
+describe('toLocal', () => {
+  it('shows the creator their placeholder friends', () => {
+    const local = toLocal(beforeJoin(), A)
+    expect(local.people).toEqual([
+      { id: ME, name: 'Ali' },
+      { id: maya, name: 'Maya', mine: true, inviteCode: 'ABCD2345' },
+      { id: omar, name: 'Omar', mine: true },
+    ])
+    expect(local.groups[0].memberIds).toEqual([ME, maya, omar])
+    expect(local.entries[0].paidBy).toBe(maya)
+  })
+
+  it('shows the friend who joined the same data from their side', () => {
+    const local = toLocal(rows(B), B)
+    expect(local.people).toEqual([
+      { id: ME, name: 'Maya K' },
+      { id: `u_${A}`, name: 'Ali', linked: true },
+      { id: omar, name: 'Omar' },
+    ])
+    expect(local.groups[0].memberIds).toEqual([ME, `u_${A}`, omar])
+    expect(local.entries[0]).toMatchObject({ paidBy: ME, splits: { [`u_${A}`]: 3000, [ME]: 3000, [omar]: 3000 }, inputs: { [ME]: '30' } })
+  })
+
+  it('merges a joined friend into one person for the creator', () => {
+    const local = toLocal(rows(B), A)
+    expect(local.people.map((p) => p.id)).toEqual([ME, `u_${B}`, omar])
+    expect(local.people[1]).toEqual({ id: `u_${B}`, name: 'Maya K', linked: true })
+  })
+})
+
+describe('toRows', () => {
+  it('round-trips without changes for every viewer', () => {
+    for (const [r, uid] of [[beforeJoin(), A], [rows(B), A], [rows(B), B]] as const)
+      expect(isEmptyDiff(diffRows(r, toRows(toLocal(r, uid), r, uid)))).toBe(true)
+  })
+
+  it('writes a joined friend\'s new expense with the rows already in the group', () => {
+    const r = rows(B)
+    const local = toLocal(r, B)
+    local.entries.push({
+      id: '70000000-0000-4000-8000-000000000007', groupId: trip, kind: 'expense', description: 'Taxi', amount: 2000,
+      paidBy: ME, splits: { [ME]: 1000, [`u_${A}`]: 1000 }, date: '2026-01-02',
+    })
+    const d = diffRows(r, toRows(local, r, B))
+    expect(d.entries.insert).toHaveLength(1)
+    expect(d.entries.insert[0]).toMatchObject({ paid_by: maya, splits: { [maya]: 1000, [selfA]: 1000 } })
+    expect(d.entries.update.length + d.entries.remove.length + d.people.insert.length + d.members.insert.length).toBe(0)
+  })
+
+  it('turns local edits into inserts, updates and removals', () => {
+    const r = beforeJoin()
+    const local = toLocal(r, A)
+    local.people.push({ id: '80000000-0000-4000-8000-000000000008', name: 'Lena', mine: true })
+    local.groups[0] = { ...local.groups[0], name: 'Road trip', memberIds: [ME, maya, '80000000-0000-4000-8000-000000000008'] }
+    local.entries = []
+    const d = diffRows(r, toRows(local, r, A))
+    expect(d.people.insert.map((p) => p.name)).toEqual(['Lena'])
+    expect(d.people.remove).toEqual([])
+    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false }])
+    expect(d.members.insert).toEqual([{ group_id: trip, person_id: '80000000-0000-4000-8000-000000000008' }])
+    expect(d.members.remove).toEqual([{ group_id: trip, person_id: omar }])
+    expect(d.entries.remove).toHaveLength(1)
+  })
+
+  it('never rewrites people created by someone else', () => {
+    const r = rows(B)
+    const local = toLocal(r, B)
+    local.people = local.people.filter((p) => p.id !== omar).map((p) => ({ ...p, name: p.name + '!' }))
+    const d = diffRows(r, toRows(local, r, B))
+    expect(d.people.remove).toEqual([])
+    expect(d.people.update.map((p) => p.id)).toEqual([selfB])
+  })
+})
+
+describe('first sign-in', () => {
+  it('gives pre-account data fresh ids and adds it to the account', () => {
+    const local = remapLocalIds({
+      people: [{ id: ME, name: 'Me' }, { id: 'p1', name: 'Zed' }],
+      groups: [{ id: 'g1', name: 'Old', emoji: '👥', memberIds: [ME, 'p1'] }],
+      entries: [{ id: 'x1', groupId: 'g1', kind: 'expense', description: 'Tea', amount: 500, paidBy: 'p1', splits: { [ME]: 250, p1: 250 }, date: '2026-01-01' }],
+    })
+    const zed = local.people[1].id
+    expect(zed).toMatch(/^[0-9a-f-]{36}$/)
+    expect(local.groups[0].memberIds).toEqual([ME, zed])
+    expect(local.entries[0]).toMatchObject({ groupId: local.groups[0].id, paidBy: zed, splits: { [ME]: 250, [zed]: 250 } })
+
+    const merged = mergeLocal(toLocal(beforeJoin(), A), local)
+    expect(merged.people.map((p) => p.name)).toEqual(['Ali', 'Maya', 'Omar', 'Zed'])
+    const d = diffRows(beforeJoin(), toRows(merged, beforeJoin(), A))
+    expect([d.people.insert.length, d.groups.insert.length, d.members.insert.length, d.entries.insert.length]).toEqual([1, 1, 2, 1])
+    expect(d.members.insert.map((m) => m.person_id).sort()).toEqual([selfA, zed].sort())
+  })
+})

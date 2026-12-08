@@ -1,0 +1,279 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createClient, type PostgrestError } from '@supabase/supabase-js'
+import {
+  diffRows,
+  isEmptyDiff,
+  mergeLocal,
+  newId,
+  remapLocalIds,
+  toLocal,
+  toRows,
+  type Diff,
+  type Rows,
+} from './lib/sync'
+import { ME, emptyState, type AppState } from './store'
+
+// Public project address and publishable key. Access is enforced by row level security in the database.
+const supabase = createClient('https://adzcvpwqrxekzvkdtptu.supabase.co', 'sb_publishable_j3QMoOKiCOMLqXg-BdpZtQ_s1AoXmXX', {
+  auth: { detectSessionInUrl: false },
+})
+
+const ROWS_KEY = 'splitfriend:rows'
+const POLL_MS = 15000
+
+export type SyncStatus = 'synced' | 'syncing' | 'offline'
+
+/** The server refused a change (as opposed to the network being unreachable). */
+class Rejected extends Error {}
+const check = (error: PostgrestError | null) => {
+  if (!error) return
+  if (error.code) throw new Rejected(error.message)
+  throw new Error(error.message)
+}
+
+async function fetchAll<T>(table: string, columns: string, order: string): Promise<T[]> {
+  const out: T[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from(table).select(columns).order(order).range(from, from + 999)
+    check(error)
+    out.push(...((data ?? []) as T[]))
+    if (!data || data.length < 1000) return out
+  }
+}
+
+async function fetchRows(): Promise<Rows> {
+  const [people, groups, members, entries] = await Promise.all([
+    fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code', 'created_at'),
+    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct', 'created_at'),
+    fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
+    fetchAll<Rows['entries'][number]>(
+      'entries',
+      'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note',
+      'updated_at',
+    ),
+  ])
+  return { people, groups, members, entries }
+}
+
+async function pushDiff(d: Diff) {
+  const ids = (rows: { id: string }[]) => rows.map((r) => r.id)
+  const now = new Date().toISOString()
+
+  if (d.people.insert.length)
+    check((await supabase.from('people').insert(d.people.insert.map(({ id, name, user_id }) => ({ id, name, user_id })))).error)
+  for (const p of [...d.people.update, ...d.people.insert.filter((p) => p.invite_code)])
+    check((await supabase.from('people').update({ name: p.name, invite_code: p.invite_code }).eq('id', p.id)).error)
+
+  if (d.groups.insert.length) check((await supabase.from('groups').insert(d.groups.insert)).error)
+  for (const { id, ...rest } of d.groups.update) check((await supabase.from('groups').update(rest).eq('id', id)).error)
+
+  if (d.members.insert.length) check((await supabase.from('group_members').insert(d.members.insert)).error)
+
+  if (d.entries.insert.length) check((await supabase.from('entries').insert(d.entries.insert)).error)
+  for (const { id, ...rest } of d.entries.update)
+    check((await supabase.from('entries').update({ ...rest, updated_at: now }).eq('id', id)).error)
+
+  if (d.entries.remove.length) check((await supabase.from('entries').delete().in('id', ids(d.entries.remove))).error)
+  for (const m of d.members.remove)
+    check((await supabase.from('group_members').delete().eq('group_id', m.group_id).eq('person_id', m.person_id)).error)
+  if (d.groups.remove.length) check((await supabase.from('groups').delete().in('id', ids(d.groups.remove))).error)
+  if (d.people.remove.length) check((await supabase.from('people').delete().in('id', ids(d.people.remove))).error)
+}
+
+const loadSnapshot = (): Rows | null => {
+  try {
+    return JSON.parse(localStorage.getItem(ROWS_KEY) ?? 'null') as Rows | null
+  } catch {
+    return null
+  }
+}
+const saveSnapshot = (rows: Rows | null) => {
+  try {
+    if (rows) localStorage.setItem(ROWS_KEY, JSON.stringify(rows))
+    else localStorage.removeItem(ROWS_KEY)
+  } catch {
+    // storage unavailable: sync still works while the app stays open
+  }
+}
+
+export interface Cloud {
+  /** Signed-in email, or null when using the app without an account. */
+  email: string | null
+  status: SyncStatus
+  signIn: (email: string, password: string) => Promise<string | null>
+  /** Resolves to an error message, 'confirm' when the address must be confirmed first, or null on success. */
+  signUp: (email: string, password: string) => Promise<string | null>
+  signOut: () => Promise<void>
+  redeem: (code: string) => Promise<string | null>
+}
+
+/**
+ * Keeps the local state and the online store in step while signed in:
+ * local edits are pushed as row changes, and other people's changes are pulled every few seconds.
+ */
+export function useCloud(
+  state: AppState,
+  setState: (f: (s: AppState) => AppState) => void,
+  notify: (text: string) => void,
+): Cloud {
+  const [user, setUser] = useState<{ id: string; email: string } | null>(null)
+  const [status, setStatus] = useState<SyncStatus>('syncing')
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const snapshot = useRef<Rows | null>(null)
+  const started = useRef<string | null>(null)
+  const running = useRef(false)
+  const queued = useRef<boolean | null>(null)
+
+  const setSnapshot = (rows: Rows | null) => {
+    snapshot.current = rows
+    saveSnapshot(rows)
+  }
+
+  const sync = useCallback(async (pull: boolean) => {
+    const uid = started.current
+    if (!uid || !snapshot.current) return
+    if (running.current) {
+      queued.current = queued.current || pull
+      return
+    }
+    running.current = true
+    const pending = () => diffRows(snapshot.current!, toRows(stateRef.current, snapshot.current!, uid))
+    try {
+      // Record exactly what was uploaded: edits made while the upload is in flight must stay pending.
+      const wanted = toRows(stateRef.current, snapshot.current, uid)
+      const diff = diffRows(snapshot.current, wanted)
+      if (!isEmptyDiff(diff)) {
+        setStatus('syncing')
+        await pushDiff(diff)
+        if (started.current !== uid) return
+        setSnapshot(wanted)
+        pull = true
+      }
+      if (pull) {
+        const rows = await fetchRows()
+        if (started.current !== uid) return
+        if (!isEmptyDiff(pending())) queued.current = true // edited while fetching: push that first
+        else if (!isEmptyDiff(diffRows(snapshot.current!, rows))) {
+          setSnapshot(rows)
+          setState((s) => ({ ...s, ...toLocal(rows, uid) }))
+        }
+      }
+      setStatus('synced')
+    } catch (e) {
+      if (e instanceof Rejected && started.current === uid) {
+        // The server refused the change: fall back to what is stored online.
+        try {
+          const rows = await fetchRows()
+          setSnapshot(rows)
+          setState((s) => ({ ...s, ...toLocal(rows, uid) }))
+          setStatus('synced')
+          notify('A change could not be saved and was undone')
+        } catch {
+          setStatus('offline')
+        }
+      } else setStatus('offline')
+    } finally {
+      running.current = false
+      if (queued.current !== null && started.current === uid) {
+        const again = queued.current
+        queued.current = null
+        void sync(again)
+      }
+    }
+    // setState and notify are stable enough for this long-lived loop
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      const u = session?.user
+      setUser((cur) => (u ? (cur?.id === u.id ? cur : { id: u.id, email: u.email ?? '' }) : null))
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  // Start (or resume) syncing once signed in.
+  useEffect(() => {
+    if (!user) {
+      started.current = null
+      return
+    }
+    let cancelled = false
+    const start = async () => {
+      setStatus('syncing')
+      const account = stateRef.current.account
+      const saved = account?.uid === user.id ? loadSnapshot() : null
+      if (saved) {
+        // Same account as last time: keep edits made while offline and push them.
+        snapshot.current = saved
+        started.current = user.id
+        return sync(true)
+      }
+      let rows = await fetchRows()
+      if (!rows.people.some((p) => p.user_id === user.id && p.created_by === user.id)) {
+        const name = stateRef.current.people.find((p) => p.id === ME)?.name ?? 'You'
+        check((await supabase.from('people').insert({ id: newId(), name, user_id: user.id })).error)
+        rows = await fetchRows()
+      }
+      if (cancelled) return
+      // First sign-in on this device: bring along whatever was entered before signing in.
+      const s = stateRef.current
+      const local = account ? { people: [], groups: [], entries: [] } : remapLocalIds(s)
+      setSnapshot(rows)
+      started.current = user.id
+      setState((cur) => ({ ...cur, ...mergeLocal(toLocal(rows, user.id), local), account: { uid: user.id, email: user.email } }))
+    }
+    start().catch(() => !cancelled && setStatus('offline'))
+    return () => {
+      cancelled = true
+    }
+  }, [user, sync, setState])
+
+  // Push local edits as they happen.
+  useEffect(() => {
+    if (started.current) void sync(false)
+  }, [state, sync])
+
+  // Pick up other people's changes.
+  useEffect(() => {
+    if (!user) return
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return
+      if (started.current) void sync(true)
+      else setUser((u) => (u ? { ...u } : u)) // the first load failed (offline): try again
+    }
+    const timer = setInterval(tick, POLL_MS)
+    document.addEventListener('visibilitychange', tick)
+    window.addEventListener('online', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+      window.removeEventListener('online', tick)
+    }
+  }, [user, sync])
+
+  return {
+    email: user?.email ?? null,
+    status,
+    signIn: async (email, password) => (await supabase.auth.signInWithPassword({ email, password })).error?.message ?? null,
+    signUp: async (email, password) => {
+      const { data, error } = await supabase.auth.signUp({ email, password })
+      if (error) return error.message
+      return data.session ? null : 'confirm'
+    },
+    signOut: async () => {
+      started.current = null
+      await supabase.auth.signOut()
+      setSnapshot(null)
+      // Everything stays in the account; this device goes back to an empty local app.
+      setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+    },
+    redeem: async (code) => {
+      const { error } = await supabase.rpc('redeem_invite', { code })
+      if (error) return error.code ? error.message : 'Could not reach the server. Check your connection.'
+      await sync(true)
+      return null
+    },
+  }
+}

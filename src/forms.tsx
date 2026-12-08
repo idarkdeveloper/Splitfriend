@@ -284,7 +284,7 @@ export function GroupForm({
     const n = newName.trim()
     if (!n) return
     const existing = people.find((p) => p.name.toLowerCase() === n.toLowerCase())
-    const person = existing ?? { id: uid(), name: n }
+    const person = existing ?? { id: uid(), name: n, mine: true }
     if (!existing) setPeople((cur) => [...cur, person])
     setMemberIds((cur) => (cur.includes(person.id) ? cur : [...cur, person.id]))
     setNewName('')

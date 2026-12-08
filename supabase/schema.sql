@@ -1,0 +1,126 @@
+-- Splitfriend database schema and access rules (applied to the Supabase project as migration "splitfriend_schema").
+
+-- People: a signed-up user's own row (user_id = created_by) or a placeholder friend someone created.
+-- A placeholder becomes a real user when that friend redeems its invite code.
+create table public.people (
+  id uuid primary key,
+  name text not null check (char_length(name) between 1 and 80),
+  user_id uuid references auth.users (id) on delete set null,
+  created_by uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  invite_code text unique,
+  created_at timestamptz not null default now()
+);
+create index people_user_id_idx on public.people (user_id);
+create index people_created_by_idx on public.people (created_by);
+
+create table public.groups (
+  id uuid primary key,
+  name text not null default '',
+  emoji text not null default '👥',
+  direct boolean not null default false,
+  created_by uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index groups_created_by_idx on public.groups (created_by);
+
+create table public.group_members (
+  group_id uuid not null references public.groups (id) on delete cascade,
+  person_id uuid not null references public.people (id) on delete cascade,
+  primary key (group_id, person_id)
+);
+create index group_members_person_idx on public.group_members (person_id);
+
+create table public.entries (
+  id uuid primary key,
+  group_id uuid not null references public.groups (id) on delete cascade,
+  kind text not null check (kind in ('expense', 'payment')),
+  description text not null default '',
+  amount bigint not null check (amount > 0),
+  paid_by uuid not null,
+  splits jsonb not null,
+  date date not null,
+  category text,
+  split_type text,
+  inputs jsonb,
+  note text,
+  created_by uuid default auth.uid() references auth.users (id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+create index entries_group_idx on public.entries (group_id);
+create index entries_created_by_idx on public.entries (created_by);
+
+-- Access helper kept out of the API-exposed schema. Security definer so policies do not recurse.
+create schema if not exists private;
+create function private.can_access(gid uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.group_members gm
+    join public.people p on p.id = gm.person_id
+    where gm.group_id = gid and p.user_id = (select auth.uid())
+  ) or exists (
+    select 1 from public.groups g where g.id = gid and g.created_by = (select auth.uid())
+  )
+$$;
+revoke all on function private.can_access(uuid) from public, anon;
+grant usage on schema private to authenticated;
+grant execute on function private.can_access(uuid) to authenticated;
+
+alter table public.people enable row level security;
+alter table public.groups enable row level security;
+alter table public.group_members enable row level security;
+alter table public.entries enable row level security;
+
+revoke all on public.people, public.groups, public.group_members, public.entries from anon, authenticated;
+grant select, delete on public.people to authenticated;
+grant insert (id, name, user_id) on public.people to authenticated;
+-- user_id can only change through redeem_invite(), never by a direct update.
+grant update (name, invite_code) on public.people to authenticated;
+grant select, insert, update, delete on public.groups, public.group_members, public.entries to authenticated;
+
+create policy people_select on public.people for select to authenticated using (
+  created_by = (select auth.uid())
+  or user_id = (select auth.uid())
+  or exists (select 1 from public.group_members gm where gm.person_id = people.id and private.can_access(gm.group_id))
+);
+create policy people_insert on public.people for insert to authenticated with check (
+  created_by = (select auth.uid()) and (user_id is null or user_id = (select auth.uid()))
+);
+create policy people_update on public.people for update to authenticated
+  using (created_by = (select auth.uid()) or user_id = (select auth.uid()))
+  with check (created_by = (select auth.uid()) or user_id = (select auth.uid()));
+create policy people_delete on public.people for delete to authenticated using (created_by = (select auth.uid()));
+
+create policy groups_select on public.groups for select to authenticated using (private.can_access(id));
+create policy groups_insert on public.groups for insert to authenticated with check (created_by = (select auth.uid()));
+create policy groups_update on public.groups for update to authenticated using (private.can_access(id)) with check (private.can_access(id));
+create policy groups_delete on public.groups for delete to authenticated using (private.can_access(id));
+
+create policy members_all on public.group_members for all to authenticated
+  using (private.can_access(group_id)) with check (private.can_access(group_id));
+
+create policy entries_all on public.entries for all to authenticated
+  using (private.can_access(group_id)) with check (private.can_access(group_id));
+
+-- A friend who received an invite code becomes that person everywhere it is used.
+create function public.redeem_invite(code text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare
+  pid uuid;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.people
+     set user_id = (select auth.uid()), invite_code = null
+   where invite_code = upper(trim(code))
+     and user_id is null
+     and created_by <> (select auth.uid())
+  returning id into pid;
+  if pid is null then
+    raise exception 'That invite code was not found or has already been used';
+  end if;
+  return pid;
+end
+$$;
+revoke all on function public.redeem_invite(text) from public, anon;
+grant execute on function public.redeem_invite(text) to authenticated;

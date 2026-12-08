@@ -753,3 +753,54 @@ h2.flush {
   color: #fff;
   font-size: 1.9rem;
 }
+
+.notice {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--tint);
+  font-size: 0.85rem;
+}
+
+.sync-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--pos);
+}
+
+.dot.syncing {
+  background: #e0a800;
+}
+
+.dot.offline {
+  background: var(--neg);
+}
+
+.invite {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.invite p {
+  flex: 1;
+  margin: 0;
+}
+
+.join-note {
+  margin: 14px 2px 0;
+}
+
+.field .add-person {
+  margin-top: 5px;
+}

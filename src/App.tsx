@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { App as NativeApp } from '@capacitor/app'
 import { balancesWith, groupTransfers, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
+import { useCloud, type Cloud } from './cloud'
+import { newInviteCode } from './lib/sync'
 import { exportFile, isNative, shareText } from './platform'
 import {
   CATEGORIES,
@@ -78,12 +80,18 @@ export default function App() {
   const groupLabel = (g: Group) => (g.direct ? nameOf(otherMember(g)) : g.name)
   const ctx: ViewCtx = { state, money, nameOf, groupLabel }
 
+  const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
+  const cloud = useCloud(state, setState, notify)
+
   if (!state.onboarded)
     return (
-<Welcome onStart={(name, currency) => setState(emptyState(currency, name))} />
+      <Welcome
+        onStart={(name, currency, login) => {
+          setState(() => emptyState(currency, name))
+          if (login) setTab('account')
+        }}
+      />
     )
-
-  const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
 
   const saveEntry = (entry: Entry, group: Group) => {
     const isNew = !state.entries.some((e) => e.id === entry.id)
@@ -182,6 +190,20 @@ export default function App() {
                 `Hi ${openFriend.name}, a friendly reminder that you owe me ${money(cents)}. Tracked with Splitfriend.`,
               )
             }
+            signedIn={!!cloud.email}
+            onInvite={() => {
+              if (!cloud.email) return notify('Log in under Account to invite friends')
+              const code = openFriend.inviteCode ?? newInviteCode()
+              if (!openFriend.inviteCode)
+                setState((s) => ({
+                  ...s,
+                  people: s.people.map((p) => (p.id === openFriend.id ? { ...p, inviteCode: code } : p)),
+                }))
+              void share(
+                'Join me on Splitfriend',
+                `Join me on Splitfriend so we can share expenses. Install the app, create an account, then open Account and enter invite code ${code}`,
+              )
+            }}
             onRemove={() => {
               setState((s) => ({
                 ...s,
@@ -205,7 +227,7 @@ export default function App() {
             }}
           />
         ) : (
-          <Account state={state} setState={setState} notify={notify} />
+          <Account state={state} setState={setState} notify={notify} cloud={cloud} />
         )}
       </main>
 
@@ -336,7 +358,7 @@ export default function App() {
         <FriendForm
           taken={state.people.map((p) => p.name.toLowerCase())}
           onSave={(name) => {
-            setState((s) => ({ ...s, people: [...s.people, { id: uid(), name }] }))
+            setState((s) => ({ ...s, people: [...s.people, { id: uid(), name, mine: true }] }))
             setModal(null)
             notify(`${name} added`)
           }}
@@ -347,7 +369,7 @@ export default function App() {
   )
 }
 
-function Welcome({ onStart }: { onStart: (name: string, currency: string) => void }) {
+function Welcome({ onStart }: { onStart: (name: string, currency: string, login: boolean) => void }) {
   const [name, setName] = useState('')
   const [currency, setCurrency] = useState('USD')
   return (
@@ -361,7 +383,7 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string) => voi
         className="card"
         onSubmit={(e) => {
           e.preventDefault()
-          onStart(name.trim() || 'You', currency)
+          onStart(name.trim() || 'You', currency, false)
         }}
       >
         <label className="field">
@@ -381,6 +403,9 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string) => voi
             Get started
           </button>
         </div>
+        <button className="link" type="button" onClick={() => onStart(name.trim() || 'You', currency, true)}>
+          Log in or create an account
+        </button>
       </form>
     </div>
   )
@@ -501,7 +526,9 @@ function FriendView({
   onOpenEntry,
   onSettle,
   onRemind,
+  onInvite,
   onRemove,
+  signedIn,
 }: ViewCtx & {
   personId: string
   onOpenGroup: (id: string) => void
@@ -509,7 +536,9 @@ function FriendView({
   onOpenEntry: (e: Entry) => void
   onSettle: (g: Group, t: Transfer) => void
   onRemind: (cents: number) => void
+  onInvite: () => void
   onRemove: () => void
+  signedIn: boolean
 }) {
   const shared = state.groups.filter((g) => g.memberIds.includes(personId))
   const rows = shared.map((group) => {
@@ -523,6 +552,7 @@ function FriendView({
   const direct = shared.find((g) => g.direct)
   const directEntries = direct ? state.entries.filter((e) => e.groupId === direct.id) : []
   const removable = shared.every((g) => g.direct) && directEntries.length === 0
+  const person = state.people.find((p) => p.id === personId)
 
   return (
     <>
@@ -562,6 +592,23 @@ function FriendView({
           </button>
         )}
       </div>
+
+      {person?.linked ? (
+        <p className="muted join-note">✓ {person.name} is on Splitfriend. Expenses you share update on both phones.</p>
+      ) : (
+        (person?.mine || !signedIn) && (
+          <section className="card invite">
+            <p className="muted">
+              {person?.inviteCode
+                ? `Invite code ${person.inviteCode}. ${person.name} has not joined yet.`
+                : `${person?.name} is not on Splitfriend yet. Invite them to see and add shared expenses from their own phone.`}
+            </p>
+            <button className="btn small ghost" onClick={onInvite}>
+              {person?.inviteCode ? 'Share code' : 'Invite'}
+            </button>
+          </section>
+        )
+      )}
 
       <h2>Expenses with {nameOf(personId)}</h2>
       {directEntries.length === 0 ? (
@@ -741,7 +788,7 @@ function GroupView({
                 <Avatar name={nameOf(t.from)} />
                 <span className="row-main">
                   <span>
-                    <b>{nameOf(t.from)}</b> {t.from === ME ? 'owe' : 'owes'} <b>{nameOf(t.to)}</b>
+                    <b>{t.from === ME ? 'You' : nameOf(t.from)}</b> {t.from === ME ? 'owe' : 'owes'} <b>{t.to === ME ? 'you' : nameOf(t.to)}</b>
                   </span>
                   <small className={t.to === ME ? 'pos' : t.from === ME ? 'neg' : ''}>{money(t.amount)}</small>
                 </span>
@@ -896,10 +943,12 @@ function Account({
   state,
   setState,
   notify,
+  cloud,
 }: {
   state: AppState
   setState: (f: (s: AppState) => AppState) => void
   notify: (text: string, undoTo?: AppState) => void
+  cloud: Cloud
 }) {
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -954,16 +1003,25 @@ function Account({
         </label>
       </section>
 
+      <h2>Sync with friends</h2>
+      <SyncCard cloud={cloud} notify={notify} />
+
       <h2>Your data</h2>
       <section className="card">
-        <p className="muted">Everything is stored only on this device. Keep a backup so you can restore it or move to another phone.</p>
+        <p className="muted">
+          {cloud.email
+            ? 'Your data is saved to your account. You can also download a copy.'
+            : 'Everything is stored only on this device. Keep a backup so you can restore it or move to another phone.'}
+        </p>
         <div className="actions">
           <button className="btn ghost" onClick={backup}>
             Back up
           </button>
-          <button className="btn ghost" onClick={() => fileRef.current?.click()}>
-            Restore
-          </button>
+          {!cloud.email && (
+            <button className="btn ghost" onClick={() => fileRef.current?.click()}>
+              Restore
+            </button>
+          )}
         </div>
         <input
           ref={fileRef}
@@ -976,7 +1034,7 @@ function Account({
             e.target.value = ''
           }}
         />
-        <button
+        {!cloud.email && <button
           className="link danger-text"
           onClick={() => {
             if (!confirm('Delete all friends, groups and expenses?')) return
@@ -985,8 +1043,119 @@ function Account({
           }}
         >
           Clear all data
-        </button>
+        </button>}
       </section>
     </>
+  )
+}
+
+function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
+
+  const run = async (action: () => Promise<string | null>, done?: () => void) => {
+    setBusy(true)
+    setMessage(null)
+    const result = await action()
+    setBusy(false)
+    if (result === 'confirm')
+      setMessage({ text: 'Almost there: open the confirmation link we emailed you, then log in here.', error: false })
+    else if (result) setMessage({ text: result, error: true })
+    else done?.()
+  }
+  const credentials = () => {
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return 'Enter a valid email address.'
+    if (password.length < 6) return 'Use a password of at least 6 characters.'
+    return null
+  }
+  const note = message && (
+    <p className={message.error ? 'error' : 'notice'} role={message.error ? 'alert' : 'status'}>
+      {message.text}
+    </p>
+  )
+
+  if (!cloud.email)
+    return (
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void run(async () => credentials() ?? cloud.signIn(email.trim(), password))
+        }}
+      >
+        <p className="muted">
+          Log in to keep your data in your account and share groups with friends. Anything already on this device is added to your
+          account.
+        </p>
+        <label className="field">
+          Email
+          <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+        </label>
+        <label className="field">
+          Password
+          <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {note}
+        <div className="actions">
+          <button className="btn" type="submit" disabled={busy}>
+            Log in
+          </button>
+          <button
+            className="btn ghost"
+            type="button"
+            disabled={busy}
+            onClick={() => void run(async () => credentials() ?? cloud.signUp(email.trim(), password))}
+          >
+            Create account
+          </button>
+        </div>
+      </form>
+    )
+
+  return (
+    <section className="card">
+      <p className="sync-line">
+        <span className={`dot ${cloud.status}`} aria-hidden />
+        <span className="row-main">
+          {cloud.email}
+          <small>
+            {cloud.status === 'synced' ? 'Synced' : cloud.status === 'syncing' ? 'Syncing…' : 'Offline. Changes will sync when you are back online.'}
+          </small>
+        </span>
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!code.trim()) return
+          void run(
+            () => cloud.redeem(code),
+            () => {
+              setCode('')
+              notify('Joined! Shared groups and expenses are now on this phone.')
+            },
+          )
+        }}
+      >
+        <label className="field">
+          Got an invite code from a friend?
+          <span className="add-person">
+            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" aria-label="Invite code" />
+            <button className="btn small ghost" type="submit" disabled={busy}>
+              Join
+            </button>
+          </span>
+        </label>
+      </form>
+      {note}
+      <button
+        className="link danger-text"
+        onClick={() => confirm('Log out? Your data stays in your account and is removed from this phone.') && void cloud.signOut()}
+      >
+        Log out
+      </button>
+    </section>
   )
 }

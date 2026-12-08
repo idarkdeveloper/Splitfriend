@@ -1,21 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { Entry } from './lib/money'
+import { ME, newId, type LocalGroup, type LocalPerson } from './lib/sync'
 
-export const ME = 'me'
-
-export interface Person {
-  id: string
-  name: string
-}
-
-export interface Group {
-  id: string
-  name: string
-  emoji: string
-  memberIds: string[]
-  /** A hidden two-person group that holds non-group expenses with one friend. */
-  direct?: boolean
-}
+export { ME }
+export type Person = LocalPerson
+export type Group = LocalGroup
 
 export type Theme = 'system' | 'light' | 'dark'
 
@@ -23,6 +12,8 @@ export interface AppState {
   currency: string
   theme: Theme
   onboarded: boolean
+  /** Set while this device holds a signed-in account's data. */
+  account?: { uid: string; email: string }
   people: Person[]
   groups: Group[]
   entries: Entry[]
@@ -30,7 +21,7 @@ export interface AppState {
 
 const KEY = 'splitfriend:v1'
 
-export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
+export const uid = newId
 
 export const today = () => {
   const d = new Date()
