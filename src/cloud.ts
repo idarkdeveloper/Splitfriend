@@ -11,6 +11,7 @@ import {
   type Diff,
   type Rows,
 } from './lib/sync'
+import { parseResetProof } from './lib/sync'
 import { ME, emptyState, type AppState } from './store'
 
 // Public project address and publishable key. Access is enforced by row level security in the database.
@@ -104,6 +105,10 @@ export interface Cloud {
   /** Resolves to an error message, 'confirm' when the address must be confirmed first, or null on success. */
   signUp: (email: string, password: string) => Promise<string | null>
   signOut: () => Promise<void>
+  /** Email a password reset message. Resolves to an error message or null. */
+  requestReset: (email: string) => Promise<string | null>
+  /** Finish a reset with the 6-digit code, or the link, from that email. Logs the user in on success. */
+  resetPassword: (email: string, codeOrLink: string, password: string) => Promise<string | null>
   redeem: (code: string) => Promise<string | null>
 }
 
@@ -268,6 +273,16 @@ export function useCloud(
       setSnapshot(null)
       // Everything stays in the account; this device goes back to an empty local app.
       setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+    },
+    requestReset: async (email) => (await supabase.auth.resetPasswordForEmail(email)).error?.message ?? null,
+    resetPassword: async (email, codeOrLink, password) => {
+      const proof = parseResetProof(codeOrLink)
+      if (!proof) return 'Enter the 6-digit code from the email, or paste the reset link.'
+      const verified = await supabase.auth.verifyOtp(
+        'code' in proof ? { email, token: proof.code, type: 'recovery' } : { token_hash: proof.tokenHash, type: 'recovery' },
+      )
+      if (verified.error) return 'That code or link is wrong or has expired. Request a new reset email and try again.'
+      return (await supabase.auth.updateUser({ password })).error?.message ?? null
     },
     redeem: async (code) => {
       const { error } = await supabase.rpc('redeem_invite', { code })

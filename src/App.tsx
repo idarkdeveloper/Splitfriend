@@ -1055,6 +1055,8 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
+  const [reset, setReset] = useState<'off' | 'request' | 'finish'>('off')
+  const [proof, setProof] = useState('')
 
   const run = async (action: () => Promise<string | null>, done?: () => void) => {
     setBusy(true)
@@ -1076,6 +1078,74 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
       {message.text}
     </p>
   )
+
+  if (!cloud.email && reset !== 'off')
+    return (
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const mail = email.trim()
+          if (!/^\S+@\S+\.\S+$/.test(mail)) return setMessage({ text: 'Enter a valid email address.', error: true })
+          if (reset === 'request')
+            return void run(
+              () => cloud.requestReset(mail),
+              () => {
+                setReset('finish')
+                setMessage({ text: `If ${mail} has an account, a reset email is on its way.`, error: false })
+              },
+            )
+          if (password.length < 6) return setMessage({ text: 'Use a password of at least 6 characters.', error: true })
+          void run(
+            () => cloud.resetPassword(mail, proof, password),
+            () => {
+              setReset('off')
+              setProof('')
+              setPassword('')
+              notify('Password changed. You are logged in.')
+            },
+          )
+        }}
+      >
+        <p className="muted">
+          {reset === 'request'
+            ? 'Enter the email you signed up with and we will send you a reset email.'
+            : 'Open the email, then enter its 6-digit code here. If the email only has a link, do not open it: press and hold it, copy the link and paste it here.'}
+        </p>
+        <label className="field">
+          Email
+          <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+        </label>
+        {reset === 'finish' && (
+          <>
+            <label className="field">
+              Code or link from the email
+              <input value={proof} onChange={(e) => setProof(e.target.value)} autoComplete="one-time-code" aria-label="Code or link from the email" />
+            </label>
+            <label className="field">
+              New password
+              <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </label>
+          </>
+        )}
+        {note}
+        <div className="actions">
+          <button className="btn" type="submit" disabled={busy}>
+            {reset === 'request' ? 'Send reset email' : 'Change password'}
+          </button>
+        </div>
+        <button
+          className="link"
+          type="button"
+          onClick={() => {
+            setReset(reset === 'finish' ? 'request' : 'off')
+            setMessage(null)
+          }}
+        >
+          {reset === 'finish' ? 'Send the email again' : 'Back to log in'}
+        </button>
+      </form>
+    )
 
   if (!cloud.email)
     return (
@@ -1112,6 +1182,17 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
             Create account
           </button>
         </div>
+        <button
+          className="link"
+          type="button"
+          onClick={() => {
+            setReset('request')
+            setPassword('')
+            setMessage(null)
+          }}
+        >
+          Forgot password?
+        </button>
       </form>
     )
 

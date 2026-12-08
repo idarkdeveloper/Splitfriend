@@ -28,7 +28,8 @@ Money is handled as integer cents throughout (`src/lib/money.ts`), so splits alw
 
 The web app is wrapped as an Android app with [Capacitor](https://capacitorjs.com) (project in `android/`).
 
-- Every push builds a debug APK on GitHub Actions: open the latest **Android APK** run under the Actions tab and download the `splitfriend-debug-apk` artifact.
+- Every push builds an APK on GitHub Actions: open the latest **Android APK** run under the Actions tab and download the `splitfriend-apk` artifact.
+- Builds are signed with a permanent key when the repository secrets `ANDROID_KEYSTORE_BASE64` (the keystore, base64-encoded, key alias `splitfriend`) and `ANDROID_KEYSTORE_PASSWORD` are set, so each new APK installs over the previous one. Without them a throwaway key is used.
 - To build locally (needs JDK 21 and the Android SDK): `npm run android`, then `cd android && ./gradlew assembleDebug`. The APK lands in `android/app/build/outputs/apk/debug/`.
 
 ## Accounts and sync

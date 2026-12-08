@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ME, diffRows, isEmptyDiff, mergeLocal, remapLocalIds, toLocal, toRows, type Rows } from './sync'
+import { ME, parseResetProof, diffRows, isEmptyDiff, mergeLocal, remapLocalIds, toLocal, toRows, type Rows } from './sync'
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001' // user ids
 const B = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -120,5 +120,17 @@ describe('first sign-in', () => {
     const d = diffRows(beforeJoin(), toRows(merged, beforeJoin(), A))
     expect([d.people.insert.length, d.groups.insert.length, d.members.insert.length, d.entries.insert.length]).toEqual([1, 1, 2, 1])
     expect(d.members.insert.map((m) => m.person_id).sort()).toEqual([selfA, zed].sort())
+  })
+})
+
+describe('parseResetProof', () => {
+  it('accepts a code or a pasted reset link', () => {
+    expect(parseResetProof(' 123456 ')).toEqual({ code: '123456' })
+    expect(parseResetProof('https://x.supabase.co/auth/v1/verify?token=abc123DEF-_&type=recovery&redirect_to=http://localhost:3000')).toEqual({
+      tokenHash: 'abc123DEF-_',
+    })
+    expect(parseResetProof('https://x.example/reset?token_hash=pkce_9f&type=recovery')).toEqual({ tokenHash: 'pkce_9f' })
+    expect(parseResetProof('hello')).toBeNull()
+    expect(parseResetProof('')).toBeNull()
   })
 })

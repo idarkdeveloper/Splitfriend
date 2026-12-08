@@ -283,3 +283,11 @@ export const newInviteCode = () => {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => alphabet[b % alphabet.length]).join('')
 }
+
+/** What the user copied from a password reset email: the numeric code, or the reset link (which carries a token). */
+export function parseResetProof(input: string): { code: string } | { tokenHash: string } | null {
+  const text = input.trim()
+  if (/^\d{6,10}$/.test(text)) return { code: text }
+  const token = /[?&]token(?:_hash)?=([\w-]+)/.exec(text)?.[1]
+  return token ? { tokenHash: token } : null
+}
