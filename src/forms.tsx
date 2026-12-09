@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { computeSplit, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
+import { IconClose, IconEmpty } from './icons'
 import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
@@ -11,6 +12,9 @@ export interface Ctx {
 export function Empty({ text, children }: { text: string; children?: ReactNode }) {
   return (
     <div className="empty">
+      <span className="empty-icon">
+        <IconEmpty />
+      </span>
       <p>{text}</p>
       {children}
     </div>
@@ -21,10 +25,11 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="grabber" aria-hidden />
         <div className="section-head">
           <h2>{title}</h2>
           <button className="icon-btn dark" onClick={onClose} aria-label="Close">
-            ✕
+            <IconClose />
           </button>
         </div>
         {children}
@@ -103,16 +108,10 @@ export function ExpenseForm({
           Description
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
         </label>
-        <div className="grid2">
-          <label className="field">
-            Amount
-            <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
-          </label>
-          <label className="field">
-            Date
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </label>
-        </div>
+        <label className="field amount-field">
+          Amount
+          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
+        </label>
         <div className="grid2">
           <label className="field">
             Paid by
@@ -165,10 +164,16 @@ export function ExpenseForm({
           })}
         </ul>
 
-        <label className="field">
-          Note (optional)
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything worth remembering" />
-        </label>
+        <div className="grid2">
+          <label className="field">
+            Date
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </label>
+          <label className="field">
+            Note (optional)
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" />
+          </label>
+        </div>
 
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">

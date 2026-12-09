@@ -4,6 +4,7 @@ import { balancesWith, groupTransfers, netBalances, toCsv, type Entry, type Tran
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
 import { useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
+import { IconAccount, IconActivity, IconBack, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
 import { exportFile, isNative, shareText } from './platform'
 import {
   CATEGORIES,
@@ -145,13 +146,13 @@ export default function App() {
           </span>
         ) : (
           <button className="icon-btn" onClick={() => setScreen({ name: 'tabs' })} aria-label="Back">
-            ←
+            <IconBack />
           </button>
         )}
         <h1>{title}</h1>
         {openGroup && (
           <button className="icon-btn" onClick={() => setModal({ type: 'group', group: openGroup })} aria-label="Edit group">
-            ✎
+            <IconEdit />
           </button>
         )}
       </header>
@@ -237,7 +238,7 @@ export default function App() {
           aria-label="Add expense"
           onClick={() => (choices > 0 ? setModal({ type: 'pick' }) : notify('Add a friend or a group first'))}
         >
-          +
+          <IconPlus />
         </button>
       )}
 
@@ -245,14 +246,16 @@ export default function App() {
         <nav className="tabs">
           {(
             [
-              ['friends', '◐', 'Friends'],
-              ['groups', '▦', 'Groups'],
-              ['activity', '≡', 'Activity'],
-              ['account', '⚙', 'Account'],
+              ['friends', IconFriends, 'Friends'],
+              ['groups', IconGroups, 'Groups'],
+              ['activity', IconActivity, 'Activity'],
+              ['account', IconAccount, 'Account'],
             ] as const
-          ).map(([id, icon, label]) => (
-            <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
-              <span aria-hidden>{icon}</span>
+          ).map(([id, TabIcon, label]) => (
+            <button key={id} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
+              <span className="tab-icon">
+                <TabIcon />
+              </span>
               {label}
             </button>
           ))}
@@ -661,6 +664,23 @@ function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string
   )
 }
 
+// Dates are stored as YYYY-MM-DD; parse the parts so the day never shifts with the time zone.
+const dateOf = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y, (m || 1) - 1, d || 1)
+}
+const shortDate = (iso: string) => dateOf(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+const monthLabel = (month: string) => dateOf(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+const byMonth = (entries: Entry[]) => {
+  const groups: [string, Entry[]][] = []
+  for (const e of entries) {
+    const month = e.date.slice(0, 7)
+    if (groups.at(-1)?.[0] === month) groups.at(-1)![1].push(e)
+    else groups.push([month, [e]])
+  }
+  return groups
+}
+
 /** Newest first, searchable list of ledger entries. */
 function EntryList({
   entries,
@@ -696,11 +716,16 @@ function EntryList({
       {shown.length === 0 ? (
         <Empty text={`Nothing matches “${query}”.`} />
       ) : (
-        <ul className="list">
-          {shown.map((e) => (
-            <EntryRow key={e.id} entry={e} state={state} money={money} nameOf={nameOf} label={labelFor?.(e)} onClick={() => onClick(e)} />
-          ))}
-        </ul>
+        byMonth(shown).map(([month, items]) => (
+          <section key={month}>
+            <h3 className="list-head">{monthLabel(month)}</h3>
+            <ul className="list">
+              {items.map((e) => (
+                <EntryRow key={e.id} entry={e} state={state} money={money} nameOf={nameOf} label={labelFor?.(e)} onClick={() => onClick(e)} />
+              ))}
+            </ul>
+          </section>
+        ))
       )}
     </>
   )
@@ -718,7 +743,7 @@ function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry
         <span className="row-main">
           {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
           <small>
-            {isPayment ? 'Payment' : `${nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {entry.date}
+            {isPayment ? 'Payment' : `${nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {shortDate(entry.date)}
             {label ? ` · ${label}` : ''}
             {entry.note ? ` · ${entry.note}` : ''}
           </small>
