@@ -1715,3 +1715,18 @@ html[data-nav='tab']::view-transition-new(tabs) {
   border-radius: var(--radius-full);
   padding-left: var(--space-4);
 }
+
+/* ---------- Brand mark ---------- */
+img.logo {
+  display: block;
+  padding: 0;
+  background: #fff;
+  object-fit: contain;
+}
+
+img.logo.big {
+  width: 96px;
+  height: 96px;
+  border-radius: 26px;
+  background: #fff;
+}

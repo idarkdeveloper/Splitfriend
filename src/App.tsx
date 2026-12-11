@@ -7,6 +7,7 @@ import { receiptUrl, uploadReceipt, useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
 import { exportFile, isNative, shareText } from './platform'
+import logoUrl from './assets/logo.png'
 import {
   CATEGORIES,
   CURRENCIES,
@@ -197,9 +198,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         {onTabs ? (
-          <span className="logo" aria-hidden>
-            ½
-          </span>
+          <img className="logo" src={logoUrl} alt="" />
         ) : (
           <button className="icon-btn" onClick={() => openScreen({ name: 'tabs' })} aria-label="Back">
             <IconBack />
@@ -463,9 +462,7 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string, login:
   const [currency, setCurrency] = useState('USD')
   return (
     <div className="app welcome">
-      <span className="logo big" aria-hidden>
-        ½
-      </span>
+      <img className="logo big" src={logoUrl} alt="" />
       <h1>Splitfriend</h1>
       <p>Split bills with friends and always know who owes whom.</p>
       <form
