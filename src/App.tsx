@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
 import { balancesWith, groupTransfers, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
 import { useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
-import { IconAccount, IconActivity, IconBack, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
+import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
 import { exportFile, isNative, shareText } from './platform'
 import {
   CATEGORIES,
@@ -41,10 +42,59 @@ type ViewCtx = Ctx & { groupLabel: (g: Group) => string }
 
 const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** Runs a navigation inside a view transition so the old and new screens animate between each other. */
+function navigate(kind: 'forward' | 'back' | 'tab', change: () => void) {
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } }
+  if (!doc.startViewTransition || reducedMotion()) return change()
+  const root = document.documentElement
+  root.dataset.nav = kind
+  const done = () => {
+    if (root.dataset.nav === kind) delete root.dataset.nav
+  }
+  doc
+    .startViewTransition(() => {
+      flushSync(change)
+      if (kind !== 'back') window.scrollTo(0, 0)
+    })
+    .finished.then(done, done)
+}
+
+const GOOD_NEWS = /added|recorded|updated|restored|joined|changed|downloaded|copied/i
+
+// Last value each counter showed, so a number only rolls when it actually changes (and once on first load).
+const counted = new Map<string, number>()
+
+function useCountUp(key: string, target: number) {
+  const [shown, setShown] = useState(() => counted.get(key) ?? 0)
+  useEffect(() => {
+    const start = counted.get(key) ?? 0
+    if (start === target || reducedMotion()) {
+      counted.set(key, target)
+      setShown(target)
+      return
+    }
+    let raf = 0
+    const t0 = performance.now()
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - t0) / 650)
+      const value = Math.round(start + (target - start) * (1 - Math.pow(1 - p, 3)))
+      counted.set(key, value)
+      setShown(value)
+      if (p < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [key, target])
+  return shown
+}
+
 export default function App() {
   const [state, setState] = useAppState()
   const [tab, setTab] = useState<Tab>('friends')
   const [screen, setScreen] = useState<Screen>({ name: 'tabs' })
+  const openScreen = (next: Screen) => navigate(next.name === 'tabs' ? 'back' : 'forward', () => setScreen(next))
   const [modal, setModal] = useState<Modal>(null)
   const [toast, setToast] = useState<Toast | null>(null)
 
@@ -61,7 +111,7 @@ export default function App() {
   // Android hardware back: close the sheet, then leave the detail screen, then the tab, then the app.
   const goBack = () => {
     if (modal) setModal(null)
-    else if (screen.name !== 'tabs') setScreen({ name: 'tabs' })
+    else if (screen.name !== 'tabs') openScreen({ name: 'tabs' })
     else if (tab !== 'friends') setTab('friends')
     else return false
     return true
@@ -145,7 +195,7 @@ export default function App() {
             ½
           </span>
         ) : (
-          <button className="icon-btn" onClick={() => setScreen({ name: 'tabs' })} aria-label="Back">
+          <button className="icon-btn" onClick={() => openScreen({ name: 'tabs' })} aria-label="Back">
             <IconBack />
           </button>
         )}
@@ -157,7 +207,7 @@ export default function App() {
         )}
       </header>
 
-      <main>
+      <main className="page">
         {openGroup ? (
           <GroupView
             {...ctx}
@@ -181,7 +231,7 @@ export default function App() {
           <FriendView
             {...ctx}
             personId={openFriend.id}
-            onOpenGroup={(id) => setScreen({ name: 'group', id })}
+            onOpenGroup={(id) => openScreen({ name: 'group', id })}
             onAddExpense={() => setModal({ type: 'expense', group: directGroup(openFriend.id) })}
             onOpenEntry={openEntry}
             onSettle={(group, transfer) => setModal({ type: 'settle', group, transfer })}
@@ -211,20 +261,20 @@ export default function App() {
                 people: s.people.filter((p) => p.id !== openFriend.id),
                 groups: s.groups.filter((g) => !(g.direct && g.memberIds.includes(openFriend.id))),
               }))
-              setScreen({ name: 'tabs' })
+              openScreen({ name: 'tabs' })
               notify(`${openFriend.name} removed`, state)
             }}
           />
         ) : tab === 'friends' ? (
-          <Friends {...ctx} onOpen={(id) => setScreen({ name: 'friend', id })} onAdd={() => setModal({ type: 'friend' })} />
+          <Friends {...ctx} onOpen={(id) => openScreen({ name: 'friend', id })} onAdd={() => setModal({ type: 'friend' })} />
         ) : tab === 'groups' ? (
-          <Groups {...ctx} onOpen={(id) => setScreen({ name: 'group', id })} onNew={() => setModal({ type: 'group' })} />
+          <Groups {...ctx} onOpen={(id) => openScreen({ name: 'group', id })} onNew={() => setModal({ type: 'group' })} />
         ) : tab === 'activity' ? (
           <Activity
             {...ctx}
             onOpen={(entry) => {
               const group = state.groups.find((g) => g.id === entry.groupId)
-              if (group) setScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
+              if (group) openScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
             }}
           />
         ) : (
@@ -252,7 +302,7 @@ export default function App() {
               ['account', IconAccount, 'Account'],
             ] as const
           ).map(([id, TabIcon, label]) => (
-            <button key={id} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
+            <button key={id} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => tab !== id && navigate('tab', () => setTab(id))}>
               <span className="tab-icon">
                 <TabIcon />
               </span>
@@ -264,6 +314,11 @@ export default function App() {
 
       {toast && (
         <div className="toast" role="status">
+          {GOOD_NEWS.test(toast.text) && (
+            <span className="toast-check">
+              <IconCheck />
+            </span>
+          )}
           <span>{toast.text}</span>
           {toast.undoTo && (
             <button
@@ -310,7 +365,7 @@ export default function App() {
                 : [...s.groups, group],
             }))
             setModal(null)
-            setScreen({ name: 'group', id: group.id })
+            openScreen({ name: 'group', id: group.id })
           }}
           onDelete={(id) => {
             setState((s) => ({
@@ -319,7 +374,7 @@ export default function App() {
               entries: s.entries.filter((e) => e.groupId !== id),
             }))
             setModal(null)
-            setScreen({ name: 'tabs' })
+            openScreen({ name: 'tabs' })
             notify('Group deleted', state)
           }}
           onClose={() => setModal(null)}
@@ -446,22 +501,25 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
   const owed = friends.reduce((s, f) => s + Math.max(f.cents, 0), 0)
   const owe = friends.reduce((s, f) => s + Math.max(-f.cents, 0), 0)
   const total = owed - owe
+  const shownTotal = useCountUp('total', Math.abs(total))
+  const shownOwed = useCountUp('owed', owed)
+  const shownOwe = useCountUp('owe', owe)
 
   return (
     <>
       <section className="hero">
         <p className="hero-label">Overall</p>
         <p className="hero-total">
-          {total === 0 ? 'You are all settled up' : total > 0 ? `You are owed ${money(total)}` : `You owe ${money(-total)}`}
+          {total === 0 ? 'You are all settled up' : total > 0 ? `You are owed ${money(shownTotal)}` : `You owe ${money(shownTotal)}`}
         </p>
         <div className="hero-split">
           <div>
             <span>You are owed</span>
-            <b>{money(owed)}</b>
+            <b>{money(shownOwed)}</b>
           </div>
           <div>
             <span>You owe</span>
-            <b>{money(owe)}</b>
+            <b>{money(shownOwe)}</b>
           </div>
         </div>
       </section>

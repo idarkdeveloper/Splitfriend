@@ -72,3 +72,9 @@ export const IconEmpty = () => (
     <path d="M12 8v6M9 11h6" />
   </Icon>
 )
+
+export const IconCheck = () => (
+  <Icon size={18}>
+    <path className="draw" pathLength={1} d="M5 12.5l4.5 4.5L19 7.5" />
+  </Icon>
+)

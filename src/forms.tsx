@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
 import { computeSplit, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
 import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
@@ -22,13 +22,46 @@ export function Empty({ text, children }: { text: string; children?: ReactNode }
 }
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const [closing, setClosing] = useState(false)
+  const sheet = useRef<HTMLDivElement>(null)
+  const dragFrom = useRef<number | null>(null)
+
+  // Let the sheet slide away before it is removed.
+  const close = () => {
+    if (closing) return
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return onClose()
+    setClosing(true)
+    setTimeout(onClose, 190)
+  }
+
+  // Pull the grabber down to dismiss, like a native bottom sheet.
+  const onDown = (e: PointerEvent<HTMLDivElement>) => {
+    dragFrom.current = e.clientY
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const onMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragFrom.current === null || !sheet.current) return
+    sheet.current.style.transition = 'none'
+    sheet.current.style.transform = `translateY(${Math.max(0, e.clientY - dragFrom.current)}px)`
+  }
+  const onUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragFrom.current === null || !sheet.current) return
+    const pulled = e.clientY - dragFrom.current
+    dragFrom.current = null
+    sheet.current.style.transition = ''
+    if (pulled > 110) close()
+    else sheet.current.style.transform = ''
+  }
+
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="grabber" aria-hidden />
+    <div className={closing ? 'overlay closing' : 'overlay'} onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div ref={sheet} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="grabber-zone" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-hidden>
+          <div className="grabber" />
+        </div>
         <div className="section-head">
           <h2>{title}</h2>
-          <button className="icon-btn dark" onClick={onClose} aria-label="Close">
+          <button className="icon-btn dark" onClick={close} aria-label="Close">
             <IconClose />
           </button>
         </div>
