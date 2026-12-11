@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
-import { computeSplit, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
+import { computeSplit, evalAmount, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
 import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
 
@@ -78,14 +78,16 @@ export function ExpenseForm({
   nameOf,
   group,
   entry,
+  copy,
   onSave,
   onDelete,
   onClose,
-}: Ctx & { group: Group; entry?: Entry; onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
+}: Ctx & { group: Group; entry?: Entry; /** Start a new expense pre-filled from `entry`. */ copy?: boolean; onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
   const [description, setDescription] = useState(entry?.description ?? '')
   const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '')
   const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
-  const [date, setDate] = useState(entry?.date ?? today())
+  const editing = entry && !copy
+  const [date, setDate] = useState(editing ? entry.date : today())
   const [paidBy, setPaidBy] = useState(entry?.paidBy ?? ME)
   const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? 'equal')
   const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : group.memberIds)
@@ -93,7 +95,8 @@ export function ExpenseForm({
   const [note, setNote] = useState(entry?.note ?? '')
   const [error, setError] = useState('')
 
-  const total = parseCents(amount)
+  const total = evalAmount(amount)
+  const isSum = /[+\-−×÷*/]/.test(amount)
   const participants = group.memberIds.filter((id) => included.includes(id))
   const preview = total && total > 0 ? computeSplit(splitType, total, participants, inputs) : null
 
@@ -104,7 +107,7 @@ export function ExpenseForm({
     const result = computeSplit(splitType, total, participants, inputs)
     if (!result.ok) return setError(result.error)
     onSave({
-      id: entry?.id ?? uid(),
+      id: editing ? entry.id : uid(),
       groupId: group.id,
       kind: 'expense',
       description: description.trim(),
@@ -120,7 +123,7 @@ export function ExpenseForm({
   }
 
   return (
-    <Sheet title={entry ? 'Edit expense' : 'Add expense'} onClose={onClose}>
+    <Sheet title={editing ? 'Edit expense' : 'Add expense'} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="emoji-row">
           {CATEGORIES.map((c) => (
@@ -145,6 +148,14 @@ export function ExpenseForm({
           Amount
           <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
         </label>
+        <div className="calc" aria-label="Calculator">
+          {['+', '−', '×', '÷'].map((op) => (
+            <button type="button" key={op} onClick={() => setAmount((a) => (a && !/[+−×÷]$/.test(a) ? a + op : a))} aria-label={op}>
+              {op}
+            </button>
+          ))}
+          {isSum && <span className={total === null ? 'calc-total neg' : 'calc-total'}>{total === null ? 'Finish the sum' : `= ${money(total)}`}</span>}
+        </div>
         <div className="grid2">
           <label className="field">
             Paid by
@@ -213,7 +224,7 @@ export function ExpenseForm({
           <button className="btn" type="submit">
             Save
           </button>
-          {entry && (
+          {editing && (
             <button className="btn danger" type="button" onClick={() => onDelete(entry.id)}>
               Delete
             </button>

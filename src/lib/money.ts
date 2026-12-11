@@ -36,6 +36,48 @@ export function parseCents(text: string): number | null {
 }
 
 /**
+ * Like parseCents, but also accepts a simple sum such as "1200+350" or "900/3" (× and ÷ work too).
+ * Returns null for anything malformed or negative.
+ */
+export function evalAmount(text: string): number | null {
+  const t = text.replace(/[,\s]/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
+  if (!/[+\-*/]/.test(t)) return parseCents(t)
+  if (!/^(\d+\.?\d*|\.\d+)([+\-*/](\d+\.?\d*|\.\d+))*$/.test(t)) return null
+  const nums = t.split(/[+\-*/]/).map(Number)
+  const ops = t.match(/[+\-*/]/g) ?? []
+  // Multiply and divide first, then add up the remaining terms.
+  const terms = [nums[0]]
+  const signs: number[] = []
+  ops.forEach((op, i) => {
+    const n = nums[i + 1]
+    if (op === '*') terms[terms.length - 1] *= n
+    else if (op === '/') terms[terms.length - 1] /= n
+    else {
+      signs.push(op === '+' ? 1 : -1)
+      terms.push(n)
+    }
+  })
+  const total = terms.slice(1).reduce((sum, term, i) => sum + signs[i] * term, terms[0])
+  const cents = Math.round(total * 100)
+  return Number.isFinite(cents) && cents >= 0 ? cents : null
+}
+
+/** One person's share of expenses per month ("YYYY-MM"), for the last `count` months ending at `now`. */
+export function monthlyShare(entries: Entry[], personId: string, now: string, count = 6): { month: string; cents: number }[] {
+  const [y, m] = now.split('-').map(Number)
+  const months = Array.from({ length: count }, (_, i) => {
+    const d = new Date(Date.UTC(y, m - 1 - (count - 1 - i), 1))
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+  })
+  return months.map((month) => ({
+    month,
+    cents: entries
+      .filter((e) => e.kind === 'expense' && e.date.slice(0, 7) === month)
+      .reduce((sum, e) => sum + (e.splits[personId] ?? 0), 0),
+  }))
+}
+
+/**
  * Split `total` proportionally to `weights` so the parts always sum to exactly `total`.
  * Leftover cents go to the largest fractional remainders (ties: earliest first).
  */

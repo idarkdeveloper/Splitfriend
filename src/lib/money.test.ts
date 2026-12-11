@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, balancesWith, computeSplit, netBalances, parseCents, simplifyDebts, toCsv, type Entry } from './money'
+import { allocate, balancesWith, computeSplit, evalAmount, monthlyShare, netBalances, parseCents, simplifyDebts, toCsv, type Entry } from './money'
 
 const entry = (e: Partial<Entry> & Pick<Entry, 'amount' | 'paidBy' | 'splits'>): Entry => ({
   id: Math.random().toString(36),
@@ -116,6 +116,48 @@ describe('toCsv', () => {
     expect(csv.split('\n')).toEqual([
       'Date,Type,Description,Paid by,Amount,A,B,Note',
       '2026-01-01,Expense,"Pizza, ""large""",A,10.00,5.00,5.00,',
+    ])
+  })
+})
+
+describe('evalAmount', () => {
+  it('reads plain amounts like parseCents', () => {
+    expect(evalAmount('12.5')).toBe(1250)
+    expect(evalAmount('')).toBeNull()
+  })
+  it('adds, subtracts, multiplies and divides with the usual precedence', () => {
+    expect(evalAmount('1200+350')).toBe(155000)
+    expect(evalAmount('100-20.5')).toBe(7950)
+    expect(evalAmount('10+2×3')).toBe(1600)
+    expect(evalAmount('900÷3')).toBe(30000)
+    expect(evalAmount('10/3')).toBe(333)
+  })
+  it('rejects malformed or negative sums', () => {
+    expect(evalAmount('12+')).toBeNull()
+    expect(evalAmount('+5')).toBeNull()
+    expect(evalAmount('5-10')).toBeNull()
+    expect(evalAmount('5/0')).toBeNull()
+    expect(evalAmount('abc')).toBeNull()
+  })
+})
+
+describe('monthlyShare', () => {
+  const e = (date: string, share: number, kind: Entry['kind'] = 'expense'): Entry => ({
+    id: date + share,
+    groupId: 'g',
+    kind,
+    description: 'x',
+    amount: share * 2,
+    paidBy: 'a',
+    splits: { me: share, a: share },
+    date,
+  })
+  it('totals my share per month across a year boundary and ignores payments', () => {
+    const rows = monthlyShare([e('2026-01-05', 500), e('2025-12-31', 200), e('2025-12-01', 100), e('2026-01-09', 900, 'payment')], 'me', '2026-01-15', 3)
+    expect(rows).toEqual([
+      { month: '2025-11', cents: 0 },
+      { month: '2025-12', cents: 300 },
+      { month: '2026-01', cents: 500 },
     ])
   })
 })

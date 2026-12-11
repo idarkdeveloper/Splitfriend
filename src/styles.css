@@ -1442,3 +1442,181 @@ html[data-nav='tab']::view-transition-new(tabs) {
 .toast {
   border: 1px solid rgb(255 255 255 / 0.12);
 }
+
+/* ---------- Filters, insights, expense details, calculator ---------- */
+.filters {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 calc(var(--space-4) * -1) var(--space-3);
+  padding: 0 var(--space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.filters::-webkit-scrollbar {
+  display: none;
+}
+
+.filters button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-full);
+  background: var(--card);
+  color: var(--muted);
+  font-size: var(--text-s);
+  font-weight: 650;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    transform 0.3s var(--spring);
+}
+
+.filters button:active {
+  transform: scale(0.94);
+}
+
+.filters button.active {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.insights .hero-label {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.insights-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-1) 0 var(--space-4);
+  font-size: var(--text-xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.months {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: var(--space-2);
+}
+
+.month {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.month-bar {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 72px;
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.month-bar i {
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-s);
+  background: var(--dash);
+  transform-origin: bottom;
+  animation: grow-up 0.7s var(--ease-out) both;
+}
+
+.month.now {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.month.now .month-bar i {
+  background: var(--primary);
+}
+
+@keyframes grow-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+.detail-head {
+  text-align: center;
+}
+
+.detail-head p {
+  margin: 0;
+}
+
+.group-emoji.big {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto var(--space-3);
+  border-radius: var(--radius-l);
+  font-size: 1.9rem;
+}
+
+.detail-title {
+  font-size: var(--text-l);
+  font-weight: 650;
+}
+
+.detail-amount {
+  margin: var(--space-1) 0 !important;
+  font-size: var(--text-2xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-head .notice {
+  margin-top: var(--space-3);
+  text-align: left;
+}
+
+.calc {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.calc button {
+  width: 44px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--bg);
+  color: var(--primary);
+  font-size: var(--text-l);
+  font-weight: 650;
+  line-height: 1;
+  transition: transform 0.3s var(--spring);
+}
+
+.calc button:active {
+  transform: scale(0.88);
+}
+
+.calc-total {
+  margin-left: var(--space-2);
+  font-size: var(--text-s);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

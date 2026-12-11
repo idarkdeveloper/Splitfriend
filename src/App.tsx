@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
-import { balancesWith, groupTransfers, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
+import { balancesWith, groupTransfers, monthlyShare, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
 import { useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
@@ -26,7 +26,8 @@ import {
 type Tab = 'friends' | 'groups' | 'activity' | 'account'
 type Screen = { name: 'tabs' } | { name: 'group'; id: string } | { name: 'friend'; id: string }
 type Modal =
-  | { type: 'expense'; group: Group; entry?: Entry }
+  | { type: 'expense'; group: Group; entry?: Entry; copy?: boolean }
+  | { type: 'detail'; group: Group; entry: Entry }
   | { type: 'settle'; group: Group; transfer?: Transfer }
   | { type: 'group'; group?: Group }
   | { type: 'pick' }
@@ -162,7 +163,7 @@ export default function App() {
   const openEntry = (entry: Entry) => {
     const group = state.groups.find((g) => g.id === entry.groupId)
     if (!group) return
-    if (entry.kind === 'expense') setModal({ type: 'expense', group, entry })
+    if (entry.kind === 'expense') setModal({ type: 'detail', group, entry })
     else if (confirm('Delete this payment?')) deleteEntry(entry)
   }
 
@@ -274,7 +275,8 @@ export default function App() {
             {...ctx}
             onOpen={(entry) => {
               const group = state.groups.find((g) => g.id === entry.groupId)
-              if (group) openScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
+              if (entry.kind === 'expense') openEntry(entry)
+              else if (group) openScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
             }}
           />
         ) : (
@@ -333,11 +335,23 @@ export default function App() {
         </div>
       )}
 
+      {modal?.type === 'detail' && (
+        <ExpenseDetail
+          {...ctx}
+          entry={modal.entry}
+          group={modal.group}
+          onEdit={() => setModal({ type: 'expense', group: modal.group, entry: modal.entry })}
+          onCopy={() => setModal({ type: 'expense', group: modal.group, entry: modal.entry, copy: true })}
+          onDelete={() => deleteEntry(modal.entry)}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.type === 'expense' && (
         <ExpenseForm
           {...ctx}
           group={modal.group}
           entry={modal.entry}
+          copy={modal.copy}
           onSave={(e) => saveEntry(e, modal.group)}
           onDelete={() => modal.entry && deleteEntry(modal.entry)}
           onClose={() => setModal(null)}
@@ -501,6 +515,8 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
   const owed = friends.reduce((s, f) => s + Math.max(f.cents, 0), 0)
   const owe = friends.reduce((s, f) => s + Math.max(-f.cents, 0), 0)
   const total = owed - owe
+  const [filter, setFilter] = useState<'all' | 'owed' | 'owe' | 'settled'>('all')
+  const shownFriends = friends.filter((f) => (filter === 'all' ? true : filter === 'owed' ? f.cents > 0 : filter === 'owe' ? f.cents < 0 : f.cents === 0))
   const shownTotal = useCountUp('total', Math.abs(total))
   const shownOwed = useCountUp('owed', owed)
   const shownOwe = useCountUp('owe', owe)
@@ -533,8 +549,22 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
       {friends.length === 0 ? (
         <Empty text="Add a friend to start splitting expenses." />
       ) : (
-        <ul className="list">
-          {friends.map((f) => (
+        <>
+          {friends.length > 3 && (
+            <Filters
+              value={filter}
+              onChange={setFilter}
+              options={[
+                ['all', 'All'],
+                ['owed', 'Owe you'],
+                ['owe', 'You owe'],
+                ['settled', 'Settled'],
+              ]}
+            />
+          )}
+          {shownFriends.length === 0 && <Empty text="No friends in this view." />}
+          <ul className="list">
+          {shownFriends.map((f) => (
             <li key={f.id}>
               <button className="row row-btn" onClick={() => onOpen(f.id)}>
                 <Avatar name={f.name} />
@@ -543,7 +573,8 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
               </button>
             </li>
           ))}
-        </ul>
+          </ul>
+        </>
       )}
     </>
   )
@@ -1005,20 +1036,151 @@ function Totals({
   )
 }
 
+function Filters<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: [T, string][] }) {
+  return (
+    <div className="filters" role="tablist">
+      {options.map(([id, label]) => (
+        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** What I spent (my share of expenses) over the last six months, plus where this month's money went. */
+function Insights({ state, money }: Ctx) {
+  const months = monthlyShare(state.entries, ME, today())
+  const max = Math.max(...months.map((m) => m.cents), 1)
+  const current = months.at(-1)!
+  const previous = months.at(-2)!
+  const shown = useCountUp('month-spend', current.cents)
+  const change = previous.cents > 0 ? Math.round(((current.cents - previous.cents) / previous.cents) * 100) : null
+
+  const byCategory = new Map<string, number>()
+  for (const e of state.entries)
+    if (e.kind === 'expense' && e.date.slice(0, 7) === current.month && e.splits[ME])
+      byCategory.set(e.category ?? '🧾', (byCategory.get(e.category ?? '🧾') ?? 0) + e.splits[ME])
+  const top = [...byCategory].sort((a, b) => b[1] - a[1]).slice(0, 3)
+
+  return (
+    <section className="card insights">
+      <p className="hero-label">Your spending this month</p>
+      <p className="insights-total">
+        {money(shown)}
+        {change !== null && change !== 0 && (
+          <span className={change > 0 ? 'trend neg' : 'trend pos'}>
+            {change > 0 ? '▲' : '▼'} {Math.abs(change)}% vs last month
+          </span>
+        )}
+      </p>
+      <div className="months" role="img" aria-label="Your share of expenses for the last six months">
+        {months.map((m) => (
+          <div key={m.month} className={m.month === current.month ? 'month now' : 'month'}>
+            <span className="month-bar">
+              <i style={{ height: `${Math.max((m.cents / max) * 100, m.cents ? 4 : 0)}%` }} />
+            </span>
+            <small>{dateOf(`${m.month}-01`).toLocaleDateString(undefined, { month: 'short' })}</small>
+          </div>
+        ))}
+      </div>
+      {top.length > 0 && (
+        <div className="chips">
+          {top.map(([emoji, cents]) => (
+            <span key={emoji} className="chip">
+              {emoji} {categoryLabel(emoji)} <b>{money(cents)}</b>
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function Activity({ state, money, nameOf, groupLabel, onOpen }: ViewCtx & { onOpen: (e: Entry) => void }) {
+  const [kind, setKind] = useState<'all' | 'expense' | 'payment'>('all')
   const label = (e: Entry) => {
     const g = state.groups.find((x) => x.id === e.groupId)
     return g ? groupLabel(g) : undefined
   }
+  const entries = kind === 'all' ? state.entries : state.entries.filter((e) => e.kind === kind)
   return (
     <>
-      <h2>Recent activity</h2>
       {state.entries.length === 0 ? (
         <Empty text="Nothing here yet. Expenses and payments will show up as you add them." />
       ) : (
-        <EntryList entries={state.entries} state={state} money={money} nameOf={nameOf} onClick={onOpen} labelFor={label} />
+        <>
+          <Insights state={state} money={money} nameOf={nameOf} />
+          <h2>Recent activity</h2>
+          <Filters
+            value={kind}
+            onChange={setKind}
+            options={[
+              ['all', 'All'],
+              ['expense', 'Expenses'],
+              ['payment', 'Payments'],
+            ]}
+          />
+          {entries.length === 0 ? (
+            <Empty text="Nothing in this view yet." />
+          ) : (
+            <EntryList entries={entries} state={state} money={money} nameOf={nameOf} onClick={onOpen} labelFor={label} />
+          )}
+        </>
       )}
     </>
+  )
+}
+
+/** Read-only view of one expense: who paid, what each person owes, and the actions on it. */
+function ExpenseDetail({
+  entry,
+  group,
+  money,
+  nameOf,
+  groupLabel,
+  onEdit,
+  onCopy,
+  onDelete,
+  onClose,
+}: ViewCtx & { entry: Entry; group: Group; onEdit: () => void; onCopy: () => void; onDelete: () => void; onClose: () => void }) {
+  const shares = Object.entries(entry.splits).sort((a, b) => Number(b[0] === ME) - Number(a[0] === ME) || b[1] - a[1])
+  return (
+    <Sheet title="Expense" onClose={onClose}>
+      <div className="detail-head">
+        <span className="group-emoji big">{entry.category ?? '🧾'}</span>
+        <p className="detail-title">{entry.description}</p>
+        <p className="detail-amount">{money(entry.amount)}</p>
+        <p className="muted">
+          {nameOf(entry.paidBy)} paid · {dateOf(entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })} · {groupLabel(group)}
+        </p>
+        {entry.note && <p className="notice">{entry.note}</p>}
+      </div>
+      <h3 className="list-head">Split between {shares.length}</h3>
+      <ul className="list plain">
+        {shares.map(([id, cents]) => (
+          <li key={id} className="row">
+            <Avatar name={nameOf(id)} />
+            <span className="row-main">
+              {nameOf(id)}
+              <small>{id === entry.paidBy ? `paid ${money(entry.amount)}` : `owes ${nameOf(entry.paidBy)}`}</small>
+            </span>
+            <b>{money(cents)}</b>
+          </li>
+        ))}
+      </ul>
+      <div className="actions">
+        <button className="btn" onClick={onEdit}>
+          Edit
+        </button>
+        <button className="btn ghost" onClick={onCopy}>
+          Duplicate
+        </button>
+        <button className="btn danger" onClick={onDelete}>
+          Delete
+        </button>
+      </div>
+    </Sheet>
   )
 }
 
