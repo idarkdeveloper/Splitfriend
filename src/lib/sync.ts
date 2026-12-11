@@ -61,6 +61,10 @@ export interface EntryRow {
   split_type: string | null
   inputs: Record<string, string> | null
   note: string | null
+  repeat?: string | null
+  payers?: Record<string, number> | null
+  receipt?: string | null
+  comments?: { id: string; by: string; text: string; at: string }[] | null
 }
 export interface Rows {
   people: PersonRow[]
@@ -131,6 +135,10 @@ export function toLocal(rows: Rows, uid: string): LocalData {
     if (e.split_type) entry.splitType = e.split_type as Entry['splitType']
     if (e.inputs) entry.inputs = mapKeys(e.inputs, idOf, (a) => a)
     if (e.note) entry.note = e.note
+    if (e.repeat === 'weekly' || e.repeat === 'monthly') entry.repeat = e.repeat
+    if (e.payers && Object.keys(e.payers).length) entry.payers = mapKeys(e.payers, idOf, (a, b) => a + b)
+    if (e.receipt) entry.receipt = e.receipt
+    if (e.comments?.length) entry.comments = e.comments.map((c) => ({ ...c, by: idOf(c.by) }))
     return entry
   })
 
@@ -199,6 +207,10 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
       split_type: e.splitType ?? null,
       inputs: e.inputs && Object.keys(e.inputs).length ? mapKeys(e.inputs, r, (a) => a) : null,
       note: e.note ?? null,
+      repeat: e.repeat ?? null,
+      payers: e.payers ? mapKeys(e.payers, r, (a, b) => a + b) : null,
+      receipt: e.receipt ?? null,
+      comments: e.comments?.length ? e.comments.map((c) => ({ ...c, by: r(c.by) })) : null,
     }
   })
 
@@ -208,6 +220,8 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
 const stable = (v: unknown): string =>
   v && typeof v === 'object' && !Array.isArray(v)
     ? `{${Object.keys(v)
+        // A missing column and an empty one mean the same thing (rows saved before a column existed lack it).
+        .filter((k) => (v as Record<string, unknown>)[k] != null)
         .sort()
         .map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`)
         .join(',')}}`

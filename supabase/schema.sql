@@ -124,3 +124,28 @@ end
 $$;
 revoke all on function public.redeem_invite(text) from public, anon;
 grant execute on function public.redeem_invite(text) to authenticated;
+
+-- ---------- Repeating expenses, several payers, receipt photos, comments ----------
+alter table public.entries
+  add column if not exists repeat text check (repeat in ('weekly', 'monthly')),
+  add column if not exists payers jsonb,
+  add column if not exists receipt text,
+  add column if not exists comments jsonb;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('receipts', 'receipts', false, 2097152, array['image/jpeg'])
+on conflict (id) do nothing;
+
+create policy receipts_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'receipts');
+
+-- A photo can be read by whoever uploaded it and by anyone who can see the expense it is attached to
+-- (row level security on entries already limits that to members of the group).
+create policy receipts_select on storage.objects for select to authenticated
+  using (
+    bucket_id = 'receipts'
+    and (owner_id = (select auth.uid())::text or exists (select 1 from public.entries e where e.receipt = name))
+  );
+
+create policy receipts_delete on storage.objects for delete to authenticated
+  using (bucket_id = 'receipts' and owner_id = (select auth.uid())::text);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, balancesWith, computeSplit, evalAmount, monthlyShare, netBalances, parseCents, simplifyDebts, toCsv, type Entry } from './money'
+import { advanceRepeats, allocate, balancesWith, computeSplit, evalAmount, monthlyShare, netBalances, nextRepeatDate, parseCents, repeatId, simplifyDebts, toCsv, type Entry } from './money'
 
 const entry = (e: Partial<Entry> & Pick<Entry, 'amount' | 'paidBy' | 'splits'>): Entry => ({
   id: Math.random().toString(36),
@@ -159,5 +159,52 @@ describe('monthlyShare', () => {
       { month: '2025-12', cents: 300 },
       { month: '2026-01', cents: 500 },
     ])
+  })
+})
+
+describe('several payers', () => {
+  it('credits each payer with what they paid', () => {
+    const e: Entry = {
+      id: '1', groupId: 'g', kind: 'expense', description: 'Dinner', amount: 900, paidBy: 'a',
+      payers: { a: 600, b: 300 }, splits: { a: 300, b: 300, c: 300 }, date: '2026-01-01',
+    }
+    expect(netBalances([e])).toEqual({ a: 300, b: 0, c: -300 })
+    expect(toCsv([e], ['a', 'b', 'c'], (id) => id.toUpperCase()).split('\n')[1]).toContain('A + B')
+  })
+})
+
+describe('repeating expenses', () => {
+  const rent: Entry = {
+    id: '70000000-0000-4000-8000-000000000007', groupId: 'g', kind: 'expense', description: 'Rent', amount: 1000, paidBy: 'a',
+    splits: { a: 500, b: 500 }, date: '2026-01-31', repeat: 'monthly', receipt: 'r.jpg', comments: [{ id: 'c', by: 'a', text: 'hi', at: '2026-01-31T00:00:00Z' }],
+  }
+  it('steps dates by a week or a month, clamping to short months', () => {
+    expect(nextRepeatDate('2026-12-28', 'weekly')).toBe('2027-01-04')
+    expect(nextRepeatDate('2026-01-31', 'monthly')).toBe('2026-02-28')
+    expect(nextRepeatDate('2026-12-15', 'monthly')).toBe('2027-01-15')
+  })
+  it('does nothing before the next date', () => {
+    const list = [rent]
+    expect(advanceRepeats(list, '2026-02-27')).toBe(list)
+  })
+  it('creates every copy that is due and moves the marker to the newest', () => {
+    const out = advanceRepeats([rent], '2026-04-01')
+    expect(out.map((e) => [e.date, e.repeat])).toEqual([
+      ['2026-01-31', undefined],
+      ['2026-02-28', undefined],
+      ['2026-03-28', 'monthly'],
+    ])
+    expect(out[0].receipt).toBe('r.jpg')
+    expect(out[1].receipt).toBeUndefined()
+    expect(out[1].comments).toBeUndefined()
+    expect(new Set(out.map((e) => e.id)).size).toBe(3)
+  })
+  it('agrees with a copy another phone already made', () => {
+    const once = advanceRepeats([rent], '2026-03-01')
+    const stale = [rent, once[1]] // this phone still has the marker on the original
+    const merged = advanceRepeats(stale, '2026-03-01')
+    expect(merged).toHaveLength(2)
+    expect(merged[0].repeat).toBeUndefined()
+    expect(repeatId(rent.id, '2026-02-28')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/)
   })
 })

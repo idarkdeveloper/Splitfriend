@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
-import { computeSplit, evalAmount, parseCents, type Entry, type SplitType, type Transfer } from './lib/money'
+import { computeSplit, evalAmount, parseCents, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
 import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
 
@@ -71,6 +71,19 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   )
 }
 
+const MULTI = '__multiple__'
+
+/** Shrink a chosen photo to a phone-friendly JPEG so receipts upload quickly and stay small. */
+async function shrinkPhoto(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode failed'))), 'image/jpeg', 0.72))
+}
+
 const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares' }
 
 export function ExpenseForm({
@@ -79,10 +92,18 @@ export function ExpenseForm({
   group,
   entry,
   copy,
+  upload,
   onSave,
   onDelete,
   onClose,
-}: Ctx & { group: Group; entry?: Entry; /** Start a new expense pre-filled from `entry`. */ copy?: boolean; onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
+}: Ctx & {
+  group: Group
+  entry?: Entry
+  /** Start a new expense pre-filled from `entry`. */
+  copy?: boolean
+  /** Stores a receipt photo online; absent when not signed in. */
+  upload?: (photo: Blob) => Promise<string>
+  onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
   const [description, setDescription] = useState(entry?.description ?? '')
   const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '')
   const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
@@ -93,32 +114,86 @@ export function ExpenseForm({
   const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : group.memberIds)
   const [inputs, setInputs] = useState<Record<string, string>>(entry?.inputs ?? {})
   const [note, setNote] = useState(entry?.note ?? '')
+  const [repeat, setRepeat] = useState<Repeat | ''>(entry?.repeat ?? '')
+  const [multi, setMulti] = useState(!!entry?.payers)
+  const [paid, setPaid] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(entry?.payers ?? {}).map(([id, cents]) => [id, (cents / 100).toFixed(2)])),
+  )
+  const [receipt, setReceipt] = useState(editing ? entry.receipt : undefined)
+  const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  const pickPhoto = async (file?: File) => {
+    if (!file) return
+    try {
+      const blob = await shrinkPhoto(file)
+      setPhoto({ blob, url: URL.createObjectURL(blob) })
+      setError('')
+    } catch {
+      setError('That photo could not be read. Try another one.')
+    }
+  }
 
   const total = evalAmount(amount)
   const isSum = /[+\-−×÷*/]/.test(amount)
   const participants = group.memberIds.filter((id) => included.includes(id))
   const preview = total && total > 0 ? computeSplit(splitType, total, participants, inputs) : null
 
-  const submit = (ev: FormEvent) => {
+  const submit = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (saving) return
     if (!description.trim()) return setError('Add a description.')
     if (!total || total <= 0) return setError('Enter an amount greater than zero.')
     const result = computeSplit(splitType, total, participants, inputs)
     if (!result.ok) return setError(result.error)
+
+    // Several payers: every amount must be valid and together they must cover the bill exactly.
+    let payers: Record<string, number> | undefined
+    let mainPayer = paidBy
+    if (multi) {
+      const amounts: [string, number][] = []
+      for (const id of group.memberIds) {
+        const text = (paid[id] ?? '').trim()
+        if (!text) continue
+        const cents = parseCents(text)
+        if (cents === null) return setError(`Check the amount ${nameOf(id)} paid.`)
+        if (cents > 0) amounts.push([id, cents])
+      }
+      const sum = amounts.reduce((a, [, c]) => a + c, 0)
+      if (sum !== total) return setError(`The amounts paid add up to ${money(sum)}, but the expense is ${money(total)}.`)
+      mainPayer = [...amounts].sort((a, b) => b[1] - a[1])[0][0]
+      if (amounts.length > 1) payers = Object.fromEntries(amounts)
+    }
+
+    let receiptPath = receipt
+    if (photo) {
+      if (!upload) return setError('Log in under Account to attach receipt photos.')
+      setSaving(true)
+      try {
+        receiptPath = await upload(photo.blob)
+      } catch {
+        setSaving(false)
+        return setError('The photo could not be uploaded. Check your connection and try again.')
+      }
+    }
     onSave({
       id: editing ? entry.id : uid(),
       groupId: group.id,
       kind: 'expense',
       description: description.trim(),
       amount: total,
-      paidBy,
+      paidBy: mainPayer,
       splits: result.splits,
       date,
       category,
       splitType,
       inputs,
       note: note.trim() || undefined,
+      ...(payers ? { payers } : {}),
+      ...(repeat ? { repeat } : {}),
+      ...(receiptPath ? { receipt: receiptPath } : {}),
+      ...(editing && entry.comments ? { comments: entry.comments } : {}),
     })
   }
 
@@ -159,12 +234,19 @@ export function ExpenseForm({
         <div className="grid2">
           <label className="field">
             Paid by
-            <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
+            <select
+              value={multi ? MULTI : paidBy}
+              onChange={(e) => {
+                setMulti(e.target.value === MULTI)
+                if (e.target.value !== MULTI) setPaidBy(e.target.value)
+              }}
+            >
               {group.memberIds.map((id) => (
                 <option key={id} value={id}>
                   {nameOf(id)}
                 </option>
               ))}
+              {group.memberIds.length > 1 && <option value={MULTI}>Multiple people</option>}
             </select>
           </label>
           <label className="field">
@@ -178,6 +260,28 @@ export function ExpenseForm({
             </select>
           </label>
         </div>
+
+        {multi && (
+          <>
+            <p className="field-label">Who paid how much</p>
+            <ul className="list plain split-list">
+              {group.memberIds.map((id) => (
+                <li key={id} className="row">
+                  <span className="check">{nameOf(id)}</span>
+                  <input
+                    className="split-input"
+                    inputMode="decimal"
+                    aria-label={`Amount ${nameOf(id)} paid`}
+                    placeholder="0.00"
+                    value={paid[id] ?? ''}
+                    onChange={(e) => setPaid((cur) => ({ ...cur, [id]: e.target.value }))}
+                  />
+                </li>
+              ))}
+            </ul>
+            <p className="field-label">Split between</p>
+          </>
+        )}
 
         <ul className="list plain split-list">
           {group.memberIds.map((id) => {
@@ -214,15 +318,49 @@ export function ExpenseForm({
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
           <label className="field">
-            Note (optional)
-            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" />
+            Repeat
+            <select value={repeat} onChange={(e) => setRepeat(e.target.value as Repeat | '')}>
+              <option value="">Never</option>
+              <option value="weekly">Every week</option>
+              <option value="monthly">Every month</option>
+            </select>
           </label>
+        </div>
+        <label className="field">
+          Note (optional)
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" />
+        </label>
+
+        <div className="receipt-row">
+          {photo ? <img src={photo.url} alt="Receipt to attach" /> : null}
+          <span className="row-main">
+            {photo ? 'Receipt photo ready' : receipt ? 'Receipt attached' : 'Receipt photo'}
+            <small>{upload ? (photo || receipt ? 'Saved with the expense' : 'Optional') : 'Log in under Account to attach photos'}</small>
+          </span>
+          {(photo || receipt) && (
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => {
+                setPhoto(null)
+                setReceipt(undefined)
+              }}
+            >
+              Remove
+            </button>
+          )}
+          {upload && (
+            <label className="btn small ghost file-btn">
+              {photo || receipt ? 'Replace' : 'Add photo'}
+              <input type="file" accept="image/*" onChange={(e) => void pickPhoto(e.target.files?.[0])} />
+            </label>
+          )}
         </div>
 
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
-          <button className="btn" type="submit">
-            Save
+          <button className="btn" type="submit" disabled={saving}>
+            {saving ? 'Saving…' : 'Save'}
           </button>
           {editing && (
             <button className="btn danger" type="button" onClick={() => onDelete(entry.id)}>
@@ -326,6 +464,7 @@ export function GroupForm({
   if (group)
     for (const e of state.entries.filter((e) => e.groupId === group.id)) {
       locked.add(e.paidBy)
+      Object.keys(e.payers ?? {}).forEach((id) => locked.add(id))
       Object.keys(e.splits).forEach((id) => locked.add(id))
     }
 

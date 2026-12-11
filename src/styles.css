@@ -1620,3 +1620,98 @@ html[data-nav='tab']::view-transition-new(tabs) {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Receipts and comments ---------- */
+.receipt-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  border: 1.5px dashed var(--dash);
+  border-radius: var(--radius-m);
+  font-size: var(--text-m);
+}
+
+.receipt-row img {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-s);
+  object-fit: cover;
+}
+
+.file-btn {
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.file-btn input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.receipt-photo {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  border-radius: var(--radius-m);
+  object-fit: cover;
+  background: var(--bg);
+}
+
+.receipt-photo.loading {
+  height: 160px;
+  animation: pulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  to {
+    opacity: 0.45;
+  }
+}
+
+.comments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.comments li {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m) var(--radius-m) var(--radius-m) var(--space-1);
+  background: var(--bg);
+  font-size: var(--text-m);
+  overflow-wrap: anywhere;
+  animation: item-in 0.4s var(--spring) both;
+}
+
+.comments li.mine {
+  align-self: flex-end;
+  border-radius: var(--radius-m) var(--radius-m) var(--space-1) var(--radius-m);
+  background: var(--tint);
+}
+
+.comments small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.comment-box {
+  margin-top: var(--space-2);
+}
+
+.comment-box input {
+  flex: 1;
+  border-radius: var(--radius-full);
+  padding-left: var(--space-4);
+}

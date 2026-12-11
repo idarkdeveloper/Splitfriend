@@ -134,3 +134,17 @@ describe('parseResetProof', () => {
     expect(parseResetProof('')).toBeNull()
   })
 })
+
+describe('newer entry fields', () => {
+  it('survive a round trip and leave untouched rows alone', () => {
+    const base = beforeJoin()
+    const local = toLocal(base, A)
+    expect(isEmptyDiff(diffRows(base, toRows(local, base, A)))).toBe(true) // rows saved before the columns existed
+
+    const entry = { ...local.entries[0], repeat: 'monthly' as const, payers: { [ME]: 4000, [maya]: 5000 }, receipt: 'x.jpg', comments: [{ id: 'c1', by: ME, text: 'ok', at: '2026-01-02T00:00:00Z' }] }
+    const wanted = toRows({ ...local, entries: [entry] }, base, A)
+    expect(wanted.entries[0]).toMatchObject({ repeat: 'monthly', payers: { [selfA]: 4000, [maya]: 5000 }, receipt: 'x.jpg', comments: [{ by: selfA, text: 'ok' }] })
+    expect(diffRows(base, wanted).entries.update).toHaveLength(1)
+    expect(toLocal(wanted, A).entries[0]).toMatchObject({ repeat: 'monthly', payers: { [ME]: 4000, [maya]: 5000 }, comments: [{ by: ME }] })
+  })
+})

@@ -17,6 +17,71 @@ export interface Entry {
   splitType?: SplitType
   /** Raw per-person inputs (amounts, percentages or shares) kept so an expense can be edited. */
   inputs?: Record<string, string>
+  /** Set on the newest copy of a repeating expense; the next copy is made when its date arrives. */
+  repeat?: Repeat
+  /** Who paid how much when more than one person paid. Sums to `amount`; `paidBy` is then the largest payer. */
+  payers?: Split
+  /** Storage path of an attached receipt photo. */
+  receipt?: string
+  comments?: Comment[]
+}
+
+export type Repeat = 'weekly' | 'monthly'
+export interface Comment {
+  id: string
+  by: string
+  text: string
+  /** ISO timestamp */
+  at: string
+}
+
+/** What each person paid towards an entry. */
+export const paidShares = (e: Entry): Split => e.payers ?? { [e.paidBy]: e.amount }
+
+/** The date one period after `date` (YYYY-MM-DD). A monthly repeat on the 31st lands on the last day of shorter months. */
+export function nextRepeatDate(date: string, repeat: Repeat): string {
+  const [y, m, d] = date.split('-').map(Number)
+  const iso = (t: Date) => t.toISOString().slice(0, 10)
+  if (repeat === 'weekly') return iso(new Date(Date.UTC(y, m - 1, d + 7)))
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  return iso(new Date(Date.UTC(y, m, Math.min(d, lastDay))))
+}
+
+/** A stable id for the copy of `parentId` due on `date`, so two phones creating the same copy agree on it. */
+export function repeatId(parentId: string, date: string): string {
+  const hash = (seed: number) => {
+    let h = seed
+    for (const ch of `${parentId}|${date}`) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0
+    return h.toString(16).padStart(8, '0')
+  }
+  const hex = hash(0x811c9dc5) + hash(0x9e3779b9) + hash(0x85ebca6b) + hash(0xc2b2ae35)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+/**
+ * Create the copies of repeating expenses that have come due by `today`. The repeat marker moves to the
+ * newest copy. Returns the same array when nothing is due.
+ */
+export function advanceRepeats(entries: Entry[], today: string): Entry[] {
+  let out = entries
+  for (const start of entries) {
+    let cur = start
+    for (let guard = 0; cur.repeat && cur.kind === 'expense' && guard < 120; guard++) {
+      const date = nextRepeatDate(cur.date, cur.repeat)
+      if (date > today) break
+      const id = repeatId(cur.id, date)
+      const { repeat, ...settled } = cur
+      const existing = out.find((e) => e.id === id)
+      // Comments and the receipt belong to the occurrence they were added to, not to later ones.
+      const { comments: _c, receipt: _r, ...carried } = cur
+      const next: Entry = existing ?? { ...carried, id, date, repeat }
+      const curId = cur.id
+      out = out.map((e) => (e.id === curId ? settled : e))
+      if (!existing) out = [...out, next]
+      cur = next
+    }
+  }
+  return out
 }
 
 export type SplitType = 'equal' | 'exact' | 'percent' | 'shares'
@@ -131,7 +196,7 @@ export function computeSplit(
 export function netBalances(entries: Entry[]): Record<string, number> {
   const net: Record<string, number> = {}
   for (const e of entries) {
-    net[e.paidBy] = (net[e.paidBy] ?? 0) + e.amount
+    for (const [p, paid] of Object.entries(paidShares(e))) net[p] = (net[p] ?? 0) + paid
     for (const [p, share] of Object.entries(e.splits)) net[p] = (net[p] ?? 0) - share
   }
   return net
@@ -189,7 +254,7 @@ export function toCsv(entries: Entry[], memberIds: string[], nameOf: (id: string
       e.date,
       e.kind === 'payment' ? 'Payment' : 'Expense',
       e.description,
-      nameOf(e.paidBy),
+      Object.keys(paidShares(e)).map(nameOf).join(' + '),
       fixed(e.amount),
       ...memberIds.map((id) => fixed(e.splits[id] ?? 0)),
       e.note ?? '',

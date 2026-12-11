@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
-import { balancesWith, groupTransfers, monthlyShare, netBalances, toCsv, type Entry, type Transfer } from './lib/money'
+import { advanceRepeats, balancesWith, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
-import { useCloud, type Cloud } from './cloud'
+import { receiptUrl, uploadReceipt, useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
 import { exportFile, isNative, shareText } from './platform'
@@ -108,6 +108,11 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 5000)
     return () => clearTimeout(t)
   }, [toast])
+
+  // Repeating expenses: add the copies that have come due since the app was last open.
+  useEffect(() => {
+    if (advanceRepeats(state.entries, today()) !== state.entries) setState((s) => ({ ...s, entries: advanceRepeats(s.entries, today()) }))
+  }, [state.entries, setState])
 
   // Android hardware back: close the sheet, then leave the detail screen, then the tab, then the app.
   const goBack = () => {
@@ -338,10 +343,21 @@ export default function App() {
       {modal?.type === 'detail' && (
         <ExpenseDetail
           {...ctx}
-          entry={modal.entry}
+          entry={state.entries.find((e) => e.id === modal.entry.id) ?? modal.entry}
           group={modal.group}
-          onEdit={() => setModal({ type: 'expense', group: modal.group, entry: modal.entry })}
-          onCopy={() => setModal({ type: 'expense', group: modal.group, entry: modal.entry, copy: true })}
+          signedIn={!!cloud.email}
+          onEdit={(entry) => setModal({ type: 'expense', group: modal.group, entry })}
+          onCopy={(entry) => setModal({ type: 'expense', group: modal.group, entry, copy: true })}
+          onComment={(text) =>
+            setState((s) => ({
+              ...s,
+              entries: s.entries.map((e) =>
+                e.id === modal.entry.id
+                  ? { ...e, comments: [...(e.comments ?? []), { id: uid(), by: ME, text, at: new Date().toISOString() }] }
+                  : e,
+              ),
+            }))
+          }
           onDelete={() => deleteEntry(modal.entry)}
           onClose={() => setModal(null)}
         />
@@ -352,6 +368,7 @@ export default function App() {
           group={modal.group}
           entry={modal.entry}
           copy={modal.copy}
+          upload={cloud.email ? uploadReceipt : undefined}
           onSave={(e) => saveEntry(e, modal.group)}
           onDelete={() => modal.entry && deleteEntry(modal.entry)}
           onClose={() => setModal(null)}
@@ -824,7 +841,8 @@ function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry
   const isPayment = entry.kind === 'payment'
   const receiver = Object.keys(entry.splits)[0]
   const myShare = entry.splits[ME] ?? 0
-  const effect = isPayment ? 0 : entry.paidBy === ME ? entry.amount - myShare : -myShare
+  const effect = isPayment ? 0 : (paidShares(entry)[ME] ?? 0) - myShare
+  const payerCount = Object.keys(paidShares(entry)).length
   return (
     <li>
       <button className="row row-btn" onClick={onClick}>
@@ -832,7 +850,10 @@ function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry
         <span className="row-main">
           {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
           <small>
-            {isPayment ? 'Payment' : `${nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {shortDate(entry.date)}
+            {isPayment ? 'Payment' : `${payerCount > 1 ? `${payerCount} people` : nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {shortDate(entry.date)}
+            {entry.repeat ? ' · 🔁' : ''}
+            {entry.receipt ? ' · 📎' : ''}
+            {entry.comments?.length ? ` · 💬 ${entry.comments.length}` : ''}
             {label ? ` · ${label}` : ''}
             {entry.note ? ` · ${entry.note}` : ''}
           </small>
@@ -963,7 +984,7 @@ function Totals({
 }: Pick<Ctx, 'money' | 'nameOf'> & { entries: Entry[]; group: Group; onExport: () => void }) {
   const expenses = entries.filter((e) => e.kind === 'expense')
   const total = expenses.reduce((s, e) => s + e.amount, 0)
-  const paid = (id: string) => expenses.filter((e) => e.paidBy === id).reduce((s, e) => s + e.amount, 0)
+  const paid = (id: string) => expenses.reduce((s, e) => s + (paidShares(e)[id] ?? 0), 0)
   const shareOf = (id: string) => expenses.reduce((s, e) => s + (e.splits[id] ?? 0), 0)
   const byCategory = CATEGORIES.map((c) => ({
     ...c,
@@ -1132,19 +1153,60 @@ function Activity({ state, money, nameOf, groupLabel, onOpen }: ViewCtx & { onOp
   )
 }
 
-/** Read-only view of one expense: who paid, what each person owes, and the actions on it. */
+function ReceiptPhoto({ path, signedIn }: { path: string; signedIn: boolean }) {
+  const [url, setUrl] = useState<string | null | undefined>(undefined)
+  useEffect(() => {
+    let live = true
+    setUrl(undefined)
+    if (signedIn) void receiptUrl(path).then((u) => live && setUrl(u))
+    else setUrl(null)
+    return () => {
+      live = false
+    }
+  }, [path, signedIn])
+  if (url === undefined) return <div className="receipt-photo loading" aria-label="Loading receipt photo" />
+  if (url === null) return <p className="muted">{signedIn ? 'The receipt photo could not be loaded right now.' : 'Log in to see the receipt photo.'}</p>
+  return (
+    <a href={url} target="_blank" rel="noreferrer">
+      <img className="receipt-photo" src={url} alt="Receipt" />
+    </a>
+  )
+}
+
+/** One expense: who paid, what each person owes, its receipt and comments, and the actions on it. */
 function ExpenseDetail({
   entry,
   group,
   money,
   nameOf,
   groupLabel,
+  signedIn,
   onEdit,
   onCopy,
+  onComment,
   onDelete,
   onClose,
-}: ViewCtx & { entry: Entry; group: Group; onEdit: () => void; onCopy: () => void; onDelete: () => void; onClose: () => void }) {
-  const shares = Object.entries(entry.splits).sort((a, b) => Number(b[0] === ME) - Number(a[0] === ME) || b[1] - a[1])
+}: ViewCtx & {
+  entry: Entry
+  group: Group
+  signedIn: boolean
+  onEdit: (e: Entry) => void
+  onCopy: (e: Entry) => void
+  onComment: (text: string) => void
+  onDelete: () => void
+  onClose: () => void
+}) {
+  const [draft, setDraft] = useState('')
+  const paid = paidShares(entry)
+  const payerIds = Object.keys(paid)
+  const ids = [...new Set([...payerIds, ...Object.keys(entry.splits)])].sort((a, b) => Number(b === ME) - Number(a === ME))
+  const fullDate = (iso: string) => dateOf(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
+  const send = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!draft.trim()) return
+    onComment(draft.trim())
+    setDraft('')
+  }
   return (
     <Sheet title="Expense" onClose={onClose}>
       <div className="detail-head">
@@ -1152,28 +1214,64 @@ function ExpenseDetail({
         <p className="detail-title">{entry.description}</p>
         <p className="detail-amount">{money(entry.amount)}</p>
         <p className="muted">
-          {nameOf(entry.paidBy)} paid · {dateOf(entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })} · {groupLabel(group)}
+          {payerIds.length > 1 ? `${payerIds.length} people paid` : `${nameOf(entry.paidBy)} paid`} · {fullDate(entry.date)} · {groupLabel(group)}
         </p>
+        {entry.repeat && (
+          <p className="muted">
+            🔁 Repeats every {entry.repeat === 'weekly' ? 'week' : 'month'} · next on {fullDate(nextRepeatDate(entry.date, entry.repeat))}
+          </p>
+        )}
         {entry.note && <p className="notice">{entry.note}</p>}
       </div>
-      <h3 className="list-head">Split between {shares.length}</h3>
+
+      <h3 className="list-head">Split between {Object.keys(entry.splits).length}</h3>
       <ul className="list plain">
-        {shares.map(([id, cents]) => (
+        {ids.map((id) => (
           <li key={id} className="row">
             <Avatar name={nameOf(id)} />
             <span className="row-main">
               {nameOf(id)}
-              <small>{id === entry.paidBy ? `paid ${money(entry.amount)}` : `owes ${nameOf(entry.paidBy)}`}</small>
+              <small>{paid[id] ? `paid ${money(paid[id])}` : payerIds.length > 1 ? 'did not pay' : `owes ${nameOf(entry.paidBy)}`}</small>
             </span>
-            <b>{money(cents)}</b>
+            <b>{money(entry.splits[id] ?? 0)}</b>
           </li>
         ))}
       </ul>
+
+      {entry.receipt && (
+        <>
+          <h3 className="list-head">Receipt</h3>
+          <ReceiptPhoto path={entry.receipt} signedIn={signedIn} />
+        </>
+      )}
+
+      <h3 className="list-head">Comments</h3>
+      {entry.comments?.length ? (
+        <ul className="comments">
+          {entry.comments.map((c) => (
+            <li key={c.id} className={c.by === ME ? 'mine' : ''}>
+              <small>
+                {nameOf(c.by)} · {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+              </small>
+              {c.text}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">No comments yet.</p>
+      )}
+      <form className="add-person comment-box" onSubmit={send}>
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Write a comment" aria-label="Write a comment" maxLength={500} />
+        <button className="btn small" type="submit" disabled={!draft.trim()}>
+          Send
+        </button>
+      </form>
+
       <div className="actions">
-        <button className="btn" onClick={onEdit}>
+        <button className="btn" onClick={() => onEdit(entry)}>
           Edit
         </button>
-        <button className="btn ghost" onClick={onCopy}>
+        <button className="btn ghost" onClick={() => onCopy(entry)}>
           Duplicate
         </button>
         <button className="btn danger" onClick={onDelete}>

@@ -49,11 +49,25 @@ async function fetchRows(): Promise<Rows> {
     fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
-      'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note',
+      'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note,repeat,payers,receipt,comments',
       'updated_at',
     ),
   ])
   return { people, groups, members, entries }
+}
+
+/** Store a receipt photo online and return its path. Needs a signed-in user. */
+export async function uploadReceipt(photo: Blob): Promise<string> {
+  const path = `${crypto.randomUUID()}.jpg`
+  const { error } = await supabase.storage.from('receipts').upload(path, photo, { contentType: 'image/jpeg' })
+  if (error) throw new Error(error.message)
+  return path
+}
+
+/** A temporary link to a stored receipt photo, or null when it cannot be read (signed out, offline, no access yet). */
+export async function receiptUrl(path: string): Promise<string | null> {
+  const { data } = await supabase.storage.from('receipts').createSignedUrl(path, 3600)
+  return data?.signedUrl ?? null
 }
 
 async function pushDiff(d: Diff) {
