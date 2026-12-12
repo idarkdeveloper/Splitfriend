@@ -9,6 +9,7 @@ import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, 
 import { exportFile, isNative, shareText } from './platform'
 import { HoldButton, Skeleton, SwipeRow, burst, buzz, reducedMotion, revealTheme, transition, useElastic, useHidingBar } from './motion'
 import logoUrl from './assets/logo.png'
+import { APP_VERSION, useUpdate } from './update'
 import {
   CATEGORIES,
   CURRENCIES,
@@ -152,6 +153,8 @@ export default function App() {
   const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
   const cloud = useCloud(state, setState, notify)
 
+  const updates = useUpdate()
+  const [laterVersion, setLaterVersion] = useState('')
   const pageRef = useRef<HTMLElement>(null)
   const pullRef = useRef<HTMLDivElement>(null)
   useHidingBar()
@@ -288,6 +291,20 @@ export default function App() {
       </div>
 
       <main className="page" ref={pageRef}>
+        {updates.update && onTabs && tab !== 'account' && laterVersion !== updates.update.version && (
+          <section className="card update-card" role="status">
+            <span className="row-main">
+              Version {updates.update.version} is ready
+              <small>You have {APP_VERSION}. Your data is kept when you update.</small>
+            </span>
+            <a className="btn small" href={updates.update.url} target="_blank" rel="noreferrer">
+              Update
+            </a>
+            <button className="btn small ghost" onClick={() => setLaterVersion(updates.update!.version)}>
+              Later
+            </button>
+          </section>
+        )}
         {skeleton && onTabs && tab !== 'account' ? (
           <Skeleton />
         ) : openGroup ? (
@@ -363,7 +380,7 @@ export default function App() {
             onOpen={openEntry}
           />
         ) : (
-          <Account state={state} setState={setState} notify={notify} cloud={cloud} money={money} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} />
+          <Account state={state} setState={setState} notify={notify} cloud={cloud} money={money} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
         )}
       </main>
 
@@ -1509,6 +1526,7 @@ function Account({
   money,
   groupLabel,
   onSetPin,
+  updates,
 }: {
   state: AppState
   setState: (f: (s: AppState) => AppState) => void
@@ -1517,6 +1535,7 @@ function Account({
   money: Ctx['money']
   groupLabel: (g: Group) => string
   onSetPin: () => void
+  updates: ReturnType<typeof useUpdate>
 }) {
   const trash = (state.trash ?? []).filter((t) => t.at >= daysAgo(30))
   const restoreEntry = (entry: Entry) => {
@@ -1682,6 +1701,49 @@ function Account({
 
       <h2>Sync with friends</h2>
       <SyncCard cloud={cloud} notify={notify} />
+
+      <h2>App updates</h2>
+      <section className="card">
+        {updates.update ? (
+          <>
+            <p className="sync-line">
+              <span className="row-main">
+                Version {updates.update.version} is ready
+                <small>You have version {APP_VERSION}</small>
+              </span>
+            </p>
+            {updates.update.notes && <p className="muted hint">What's new: {updates.update.notes}</p>}
+            <div className="actions">
+              <a className="btn" href={updates.update.url} target="_blank" rel="noreferrer">
+                Download update
+              </a>
+            </div>
+            <p className="muted hint">
+              The download opens in your browser. When it finishes, tap the file and choose Install. Your data is kept.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="sync-line">
+              <span className="row-main">
+                Version {APP_VERSION}
+                <small>
+                  {updates.state === 'checking'
+                    ? 'Checking…'
+                    : updates.state === 'failed'
+                      ? 'Could not check. Try again when you are online.'
+                      : updates.state === 'current'
+                        ? 'You have the latest version.'
+                        : 'Updates are checked when the app opens.'}
+                </small>
+              </span>
+              <button className="btn small ghost" onClick={() => void updates.check()} disabled={updates.state === 'checking'} aria-busy={updates.state === 'checking'}>
+                Check
+              </button>
+            </p>
+          </>
+        )}
+      </section>
 
       <h2>Your data</h2>
       <section className="card">

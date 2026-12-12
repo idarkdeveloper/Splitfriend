@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -44,3 +44,17 @@ jobs:
         with:
           name: splitfriend-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+      # Publish the signed APK as a release so the app can find and offer it as an update.
+      - name: Publish update
+        if: env.ANDROID_KEYSTORE_FILE != '' && github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP 'versionName "\K[^"]+' android/app/build.gradle)
+          cp android/app/build/outputs/apk/release/app-release.apk "Splitfriend-$VERSION.apk"
+          NOTES=$(git log -1 --pretty=%s)
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "Splitfriend-$VERSION.apk" --clobber
+          else
+            gh release create "v$VERSION" "Splitfriend-$VERSION.apk" --target "$GITHUB_SHA" --title "Splitfriend $VERSION" --notes "$NOTES" --latest
+          fi

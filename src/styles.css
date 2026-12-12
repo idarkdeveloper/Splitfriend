@@ -2356,3 +2356,21 @@ html.selecting .fab {
 .toast button {
   pointer-events: auto;
 }
+
+/* ---------- App updates ---------- */
+.update-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  border-color: var(--primary);
+  background: var(--tint);
+  animation: settle 0.5s var(--ease-out) both;
+}
+
+a.btn {
+  display: inline-grid;
+  place-items: center;
+  text-decoration: none;
+  text-align: center;
+}
