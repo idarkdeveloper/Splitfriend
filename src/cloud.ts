@@ -115,6 +115,10 @@ export interface Cloud {
   /** Signed-in email, or null when using the app without an account. */
   email: string | null
   status: SyncStatus
+  /** Signed in, but the first load from the account has not arrived yet. */
+  loading: boolean
+  /** Fetch other people's changes now. */
+  refresh: () => Promise<void>
   signIn: (email: string, password: string) => Promise<string | null>
   /** Resolves to an error message, 'confirm' when the address must be confirmed first, or null on success. */
   signUp: (email: string, password: string) => Promise<string | null>
@@ -137,6 +141,7 @@ export function useCloud(
 ): Cloud {
   const [user, setUser] = useState<{ id: string; email: string } | null>(null)
   const [status, setStatus] = useState<SyncStatus>('syncing')
+  const [loaded, setLoaded] = useState(false)
   const stateRef = useRef(state)
   stateRef.current = state
   const snapshot = useRef<Rows | null>(null)
@@ -216,6 +221,7 @@ export function useCloud(
   useEffect(() => {
     if (!user) {
       started.current = null
+      setLoaded(false)
       return
     }
     let cancelled = false
@@ -243,7 +249,9 @@ export function useCloud(
       started.current = user.id
       setState((cur) => ({ ...cur, ...mergeLocal(toLocal(rows, user.id), local), account: { uid: user.id, email: user.email } }))
     }
-    start().catch(() => !cancelled && setStatus('offline'))
+    start()
+      .catch(() => !cancelled && setStatus('offline'))
+      .finally(() => !cancelled && setLoaded(true))
     return () => {
       cancelled = true
     }
@@ -275,6 +283,8 @@ export function useCloud(
   return {
     email: user?.email ?? null,
     status,
+    loading: !!user && !loaded,
+    refresh: () => sync(true),
     signIn: async (email, password) => (await supabase.auth.signInWithPassword({ email, password })).error?.message ?? null,
     signUp: async (email, password) => {
       const { data, error } = await supabase.auth.signUp({ email, password })

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { flushSync } from 'react-dom'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
 import { advanceRepeats, balancesWith, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
@@ -7,6 +7,7 @@ import { receiptUrl, uploadReceipt, useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
 import { exportFile, isNative, shareText } from './platform'
+import { HoldButton, Skeleton, SwipeRow, burst, buzz, reducedMotion, revealTheme, transition, useElastic, useHidingBar } from './motion'
 import logoUrl from './assets/logo.png'
 import {
   CATEGORIES,
@@ -30,6 +31,7 @@ type Modal =
   | { type: 'expense'; group: Group; entry?: Entry; copy?: boolean }
   | { type: 'detail'; group: Group; entry: Entry }
   | { type: 'settle'; group: Group; transfer?: Transfer }
+  | { type: 'payment'; entry: Entry }
   | { type: 'group'; group?: Group }
   | { type: 'pick' }
   | { type: 'friend' }
@@ -44,24 +46,10 @@ type ViewCtx = Ctx & { groupLabel: (g: Group) => string }
 
 const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const navigate = transition
 
-/** Runs a navigation inside a view transition so the old and new screens animate between each other. */
-function navigate(kind: 'forward' | 'back' | 'tab', change: () => void) {
-  const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } }
-  if (!doc.startViewTransition || reducedMotion()) return change()
-  const root = document.documentElement
-  root.dataset.nav = kind
-  const done = () => {
-    if (root.dataset.nav === kind) delete root.dataset.nav
-  }
-  doc
-    .startViewTransition(() => {
-      flushSync(change)
-      if (kind !== 'back') window.scrollTo(0, 0)
-    })
-    .finished.then(done, done)
-}
+/** Things any list row can do to entries, wherever it sits. */
+const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry) => void }>({ remove: () => {}, edit: () => {} })
 
 const GOOD_NEWS = /added|recorded|updated|restored|joined|changed|downloaded|copied/i
 
@@ -106,6 +94,10 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return
+    // Good news gets a few sparks from its tick; a payment gets confetti.
+    const tick = document.querySelector('.toast-check')?.getBoundingClientRect()
+    if (toast.text === 'Payment recorded') burst(window.innerWidth / 2, window.innerHeight - 150, { count: 44, reach: 230, up: true })
+    else if (tick) burst(tick.left + 12, tick.top + 12, { count: 10, reach: 46 })
     const t = setTimeout(() => setToast(null), 5000)
     return () => clearTimeout(t)
   }, [toast])
@@ -141,6 +133,20 @@ export default function App() {
   const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
   const cloud = useCloud(state, setState, notify)
 
+  const pageRef = useRef<HTMLElement>(null)
+  const pullRef = useRef<HTMLDivElement>(null)
+  useHidingBar()
+  useElastic(pageRef, pullRef, cloud.email ? cloud.refresh : undefined)
+
+  // Placeholder rows cover the first load from the account, then cross-fade into the real lists.
+  const [skeleton, setSkeleton] = useState(false)
+  useEffect(() => {
+    if (cloud.loading) setSkeleton(state.entries.length === 0 && state.people.length <= 1)
+    else if (skeleton) transition('swap', () => setSkeleton(false))
+    // only the loading flag drives this: local data is read once, when loading starts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloud.loading, skeleton])
+
   if (!state.onboarded)
     return (
       <Welcome
@@ -153,24 +159,38 @@ export default function App() {
 
   const saveEntry = (entry: Entry, group: Group) => {
     const isNew = !state.entries.some((e) => e.id === entry.id)
-    setState((s) => ({
-      ...s,
-      groups: s.groups.some((g) => g.id === group.id) ? s.groups : [...s.groups, group],
-      entries: isNew ? [...s.entries, entry] : s.entries.map((e) => (e.id === entry.id ? entry : e)),
-    }))
-    setModal(null)
+    transition('swap', () => {
+      setState((s) => ({
+        ...s,
+        groups: s.groups.some((g) => g.id === group.id) ? s.groups : [...s.groups, group],
+        entries: isNew ? [...s.entries, entry] : s.entries.map((e) => (e.id === entry.id ? entry : e)),
+      }))
+      setModal(null)
+    })
+    buzz(12)
     notify(entry.kind === 'payment' ? 'Payment recorded' : isNew ? 'Expense added' : 'Expense updated')
   }
   const deleteEntry = (entry: Entry) => {
-    setState((s) => ({ ...s, entries: s.entries.filter((e) => e.id !== entry.id) }))
-    setModal(null)
-    notify(entry.kind === 'payment' ? 'Payment deleted' : 'Expense deleted', state)
+    removeEntries([entry.id])
+  }
+  const removeEntries = (ids: string[]) => {
+    const gone = state.entries.filter((e) => ids.includes(e.id))
+    if (!gone.length) return
+    transition('swap', () => {
+      setState((s) => ({ ...s, entries: s.entries.filter((e) => !ids.includes(e.id)) }))
+      setModal(null)
+    })
+    notify(gone.length > 1 ? `${gone.length} items deleted` : gone[0].kind === 'payment' ? 'Payment deleted' : 'Expense deleted', state)
+  }
+  const editEntry = (entry: Entry) => {
+    const group = state.groups.find((g) => g.id === entry.groupId)
+    if (group && entry.kind === 'expense') setModal({ type: 'expense', group, entry })
   }
   const openEntry = (entry: Entry) => {
     const group = state.groups.find((g) => g.id === entry.groupId)
     if (!group) return
     if (entry.kind === 'expense') setModal({ type: 'detail', group, entry })
-    else if (confirm('Delete this payment?')) deleteEntry(entry)
+    else setModal({ type: 'payment', entry })
   }
 
   /** The hidden one-to-one group for a friend; created on first use. */
@@ -195,6 +215,7 @@ export default function App() {
   const choices = state.groups.filter((g) => !g.direct).length + state.people.length - 1
 
   return (
+    <Actions.Provider value={{ remove: removeEntries, edit: editEntry }}>
     <div className="app">
       <header className="topbar">
         {onTabs ? (
@@ -210,10 +231,19 @@ export default function App() {
             <IconEdit />
           </button>
         )}
+        {cloud.email && cloud.status === 'syncing' && <span className="progress" role="progressbar" aria-label="Syncing" />}
       </header>
+      <div ref={pullRef} className="pull" aria-hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 12a8 8 0 1 1-2.6-5.9" />
+          <path d="M20 4v5h-5" />
+        </svg>
+      </div>
 
-      <main className="page">
-        {openGroup ? (
+      <main className="page" ref={pageRef}>
+        {skeleton && onTabs && tab !== 'account' ? (
+          <Skeleton />
+        ) : openGroup ? (
           <GroupView
             {...ctx}
             group={openGroup}
@@ -277,11 +307,7 @@ export default function App() {
         ) : tab === 'activity' ? (
           <Activity
             {...ctx}
-            onOpen={(entry) => {
-              const group = state.groups.find((g) => g.id === entry.groupId)
-              if (entry.kind === 'expense') openEntry(entry)
-              else if (group) openScreen(group.direct ? { name: 'friend', id: otherMember(group) } : { name: 'group', id: group.id })
-            }}
+            onOpen={openEntry}
           />
         ) : (
           <Account state={state} setState={setState} notify={notify} cloud={cloud} />
@@ -446,14 +472,34 @@ export default function App() {
         <FriendForm
           taken={state.people.map((p) => p.name.toLowerCase())}
           onSave={(name) => {
-            setState((s) => ({ ...s, people: [...s.people, { id: uid(), name, mine: true }] }))
-            setModal(null)
+            transition('swap', () => {
+              setState((s) => ({ ...s, people: [...s.people, { id: uid(), name, mine: true }] }))
+              setModal(null)
+            })
             notify(`${name} added`)
           }}
           onClose={() => setModal(null)}
         />
       )}
+      {modal?.type === 'payment' && (
+        <Sheet title="Payment" onClose={() => setModal(null)}>
+          <div className="detail-head">
+            <span className="group-emoji big">💸</span>
+            <p className="detail-title">
+              {nameOf(modal.entry.paidBy)} paid {nameOf(Object.keys(modal.entry.splits)[0])}
+            </p>
+            <p className="detail-amount">{money(modal.entry.amount)}</p>
+            <p className="muted">{dateOf(modal.entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+          </div>
+          <div className="actions">
+            <HoldButton className="btn danger wide" onConfirm={() => deleteEntry(modal.entry)}>
+              Hold to delete
+            </HoldButton>
+          </div>
+        </Sheet>
+      )}
     </div>
+    </Actions.Provider>
   )
 }
 
@@ -794,6 +840,15 @@ function EntryList({
   labelFor,
 }: Ctx & { entries: Entry[]; onClick: (e: Entry) => void; labelFor?: (e: Entry) => string | undefined }) {
   const [query, setQuery] = useState('')
+  const { remove, edit } = useContext(Actions)
+  const [picked, setPicked] = useState<string[]>([])
+  const chosen = picked.map((id) => entries.find((e) => e.id === id)).filter((e): e is Entry => !!e)
+  const picking = chosen.length > 0
+  const toggle = (id: string) => setPicked((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
+  useEffect(() => {
+    document.documentElement.classList.toggle('selecting', picking)
+    return () => document.documentElement.classList.remove('selecting')
+  }, [picking])
   const q = query.trim().toLowerCase()
   const sorted = [...entries].reverse().sort((a, b) => b.date.localeCompare(a.date))
   const shown = q
@@ -824,26 +879,107 @@ function EntryList({
             <h3 className="list-head">{monthLabel(month)}</h3>
             <ul className="list">
               {items.map((e) => (
-                <EntryRow key={e.id} entry={e} state={state} money={money} nameOf={nameOf} label={labelFor?.(e)} onClick={() => onClick(e)} />
+                <EntryRow
+                  key={e.id}
+                  entry={e}
+                  state={state}
+                  money={money}
+                  nameOf={nameOf}
+                  label={labelFor?.(e)}
+                  picking={picking}
+                  picked={picked.includes(e.id)}
+                  onPick={() => toggle(e.id)}
+                  onClick={() => onClick(e)}
+                  onDelete={() => remove([e.id])}
+                  onEdit={e.kind === 'expense' ? () => edit(e) : undefined}
+                />
               ))}
             </ul>
           </section>
         ))
       )}
+      {picking &&
+        createPortal(
+          <div className="selbar" role="toolbar" aria-label="Selected items">
+            <span className="stack" aria-hidden>
+              {chosen.slice(-3).map((e, i, shown) => (
+                <span key={e.id} className="group-emoji" style={{ ['--tilt' as string]: `${(i - (shown.length - 1) / 2) * 9}deg` }}>
+                  {e.kind === 'payment' ? '💸' : (e.category ?? '🧾')}
+                </span>
+              ))}
+              <b key={chosen.length} className="stack-count">
+                {chosen.length}
+              </b>
+            </span>
+            <span className="row-main">
+              {chosen.length} selected
+              <small>{money(chosen.reduce((sum, e) => sum + e.amount, 0))}</small>
+            </span>
+            <button className="btn small ghost" onClick={() => setPicked([])}>
+              Cancel
+            </button>
+            <button
+              className="btn small danger"
+              onClick={() => {
+                remove(picked)
+                setPicked([])
+              }}
+            >
+              Delete
+            </button>
+          </div>,
+          document.body,
+        )}
     </>
   )
 }
 
-function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry; onClick: () => void; label?: string }) {
+function EntryRow({
+  entry,
+  money,
+  nameOf,
+  onClick,
+  label,
+  picking,
+  picked,
+  onPick,
+  onDelete,
+  onEdit,
+}: Ctx & {
+  entry: Entry
+  onClick: () => void
+  label?: string
+  picking: boolean
+  picked: boolean
+  onPick: () => void
+  onDelete: () => void
+  onEdit?: () => void
+}) {
   const isPayment = entry.kind === 'payment'
   const receiver = Object.keys(entry.splits)[0]
   const myShare = entry.splits[ME] ?? 0
   const effect = isPayment ? 0 : (paidShares(entry)[ME] ?? 0) - myShare
   const payerCount = Object.keys(paidShares(entry)).length
   return (
-    <li>
-      <button className="row row-btn" onClick={onClick}>
-        <span className="group-emoji">{isPayment ? '💸' : (entry.category ?? '🧾')}</span>
+    <li className={picked ? 'picked' : ''}>
+      <SwipeRow
+        onTap={picking ? onPick : onClick}
+        onHold={onPick}
+        locked={picking}
+        left={{ label: 'Delete', tone: 'danger', run: onDelete }}
+        right={onEdit && { label: 'Edit', tone: 'primary', run: onEdit }}
+      >
+        <span className="group-emoji pick">
+          {picked ? (
+            <span className="pick-mark">
+              <IconCheck />
+            </span>
+          ) : isPayment ? (
+            '💸'
+          ) : (
+            (entry.category ?? '🧾')
+          )}
+        </span>
         <span className="row-main">
           {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
           <small>
@@ -865,7 +1001,7 @@ function EntryRow({ entry, money, nameOf, onClick, label }: Ctx & { entry: Entry
             <b>{money(Math.abs(effect))}</b>
           </span>
         )}
-      </button>
+      </SwipeRow>
     </li>
   )
 }
@@ -1058,7 +1194,7 @@ function Filters<T extends string>({ value, onChange, options }: { value: T; onC
   return (
     <div className="filters" role="tablist">
       {options.map(([id, label]) => (
-        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
+        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'active' : ''} onClick={() => value !== id && transition('swap', () => onChange(id))}>
           {label}
         </button>
       ))}
@@ -1271,9 +1407,7 @@ function ExpenseDetail({
         <button className="btn ghost" onClick={() => onCopy(entry)}>
           Duplicate
         </button>
-        <button className="btn danger" onClick={onDelete}>
-          Delete
-        </button>
+        <HoldButton onConfirm={onDelete}>Hold to delete</HoldButton>
       </div>
     </Sheet>
   )
@@ -1333,14 +1467,34 @@ function Account({
             ))}
           </select>
         </label>
-        <label className="field">
-          Appearance
-          <select value={state.theme} onChange={(e) => setState((s) => ({ ...s, theme: e.target.value as Theme }))}>
-            <option value="system">Match device</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </label>
+        <p className="field-label">Appearance</p>
+        <div className="segments three" role="radiogroup" aria-label="Appearance">
+          {(
+            [
+              ['system', 'Auto'],
+              ['light', 'Light'],
+              ['dark', 'Dark'],
+            ] as [Theme, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={state.theme === id}
+              className={state.theme === id ? 'active' : ''}
+              onClick={(e) => {
+                if (state.theme === id) return
+                const box = e.currentTarget.getBoundingClientRect()
+                revealTheme(e.clientX || box.left + box.width / 2, e.clientY || box.top + box.height / 2, () => {
+                  setState((s) => ({ ...s, theme: id }))
+                  document.documentElement.dataset.theme = id
+                })
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </section>
 
       <h2>Sync with friends</h2>
@@ -1374,16 +1528,17 @@ function Account({
             e.target.value = ''
           }}
         />
-        {!cloud.email && <button
-          className="link danger-text"
-          onClick={() => {
-            if (!confirm('Delete all friends, groups and expenses?')) return
-            setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
-            notify('All data cleared', state)
-          }}
-        >
-          Clear all data
-        </button>}
+        {!cloud.email && (
+          <HoldButton
+            className="link danger-text"
+            onConfirm={() => {
+              setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+              notify('All data cleared', state)
+            }}
+          >
+            Hold to clear all data
+          </HoldButton>
+        )}
       </section>
     </>
   )
@@ -1470,7 +1625,7 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
         )}
         {note}
         <div className="actions">
-          <button className="btn" type="submit" disabled={busy}>
+          <button className="btn" type="submit" disabled={busy} aria-busy={busy}>
             {reset === 'request' ? 'Send reset email' : 'Change password'}
           </button>
         </div>
@@ -1510,7 +1665,7 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
         </label>
         {note}
         <div className="actions">
-          <button className="btn" type="submit" disabled={busy}>
+          <button className="btn" type="submit" disabled={busy} aria-busy={busy}>
             Log in
           </button>
           <button
@@ -1564,19 +1719,16 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
           Got an invite code from a friend?
           <span className="add-person">
             <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" aria-label="Invite code" />
-            <button className="btn small ghost" type="submit" disabled={busy}>
+            <button className="btn small ghost" type="submit" disabled={busy} aria-busy={busy}>
               Join
             </button>
           </span>
         </label>
       </form>
       {note}
-      <button
-        className="link danger-text"
-        onClick={() => confirm('Log out? Your data stays in your account and is removed from this phone.') && void cloud.signOut()}
-      >
-        Log out
-      </button>
+      <HoldButton className="link danger-text" onConfirm={() => void cloud.signOut()}>
+        Hold to log out
+      </HoldButton>
     </section>
   )
 }

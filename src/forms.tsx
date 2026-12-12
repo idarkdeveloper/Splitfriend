@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
 import { computeSplit, evalAmount, parseCents, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
+import { HoldButton } from './motion'
 import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
@@ -219,7 +220,7 @@ export function ExpenseForm({
           Description
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
         </label>
-        <label className="field amount-field">
+        <label className={`field amount-field${total && total > 0 ? ' ok' : amount.trim() && !/[+−×÷]\s*$/.test(amount) ? ' bad' : ''}`}>
           Amount
           <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
         </label>
@@ -359,13 +360,11 @@ export function ExpenseForm({
 
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
-          <button className="btn" type="submit" disabled={saving}>
+          <button className="btn" type="submit" disabled={saving} aria-busy={saving}>
             {saving ? 'Saving…' : 'Save'}
           </button>
           {editing && (
-            <button className="btn danger" type="button" onClick={() => onDelete(entry.id)}>
-              Delete
-            </button>
+            <HoldButton onConfirm={() => onDelete(entry.id)}>Hold to delete</HoldButton>
           )}
         </div>
       </form>
@@ -543,13 +542,7 @@ export function GroupForm({
             Save group
           </button>
           {group && (
-            <button
-              className="btn danger"
-              type="button"
-              onClick={() => confirm(`Delete "${group.name}" and all its expenses?`) && onDelete(group.id)}
-            >
-              Delete
-            </button>
+            <HoldButton onConfirm={() => onDelete(group.id)}>Hold to delete</HoldButton>
           )}
         </div>
       </form>
