@@ -155,7 +155,17 @@ export default function App() {
   const pageRef = useRef<HTMLElement>(null)
   const pullRef = useRef<HTMLDivElement>(null)
   useHidingBar()
-  useElastic(pageRef, pullRef, cloud.email ? cloud.refresh : undefined)
+  useElastic(pageRef, pullRef, cloud.signedIn ? cloud.refresh : undefined)
+
+  // An invite asked for before sync existed: give the friend a code as soon as this phone's data is online.
+  const [inviteAfterSync, setInviteAfterSync] = useState<string | null>(null)
+  useEffect(() => {
+    if (!inviteAfterSync || !cloud.signedIn || cloud.loading) return
+    const code = newInviteCode()
+    setState((s) => ({ ...s, people: s.people.map((p) => (p.id === inviteAfterSync && !p.inviteCode ? { ...p, inviteCode: code } : p)) }))
+    setInviteAfterSync(null)
+    setToast({ text: 'Sync is on. Tap Share code to send the invite.' })
+  }, [inviteAfterSync, cloud.signedIn, cloud.loading, setState])
 
   // Placeholder rows cover the first load from the account, then cross-fade into the real lists.
   const [skeleton, setSkeleton] = useState(false)
@@ -182,11 +192,11 @@ export default function App() {
         hash={state.pin}
         onOpen={() => setLocked(false)}
         onReset={() => {
-          if (cloud.email) void cloud.signOut()
+          if (cloud.signedIn) void cloud.signOut()
           else setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
           setLocked(false)
         }}
-        signedIn={!!cloud.email}
+        signedIn={cloud.signedIn && !cloud.guest}
       />
     )
 
@@ -268,7 +278,7 @@ export default function App() {
             <IconEdit />
           </button>
         )}
-        {cloud.email && cloud.status === 'syncing' && <span className="progress" role="progressbar" aria-label="Syncing" />}
+        {cloud.signedIn && cloud.status === 'syncing' && <span className="progress" role="progressbar" aria-label="Syncing" />}
       </header>
       <div ref={pullRef} className="pull" aria-hidden>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -313,9 +323,15 @@ export default function App() {
                 `Hi ${openFriend.name}, a friendly reminder that you owe me ${money(cents)}. Tracked with Splitfriend.`,
               )
             }
-            signedIn={!!cloud.email}
-            onInvite={() => {
-              if (!cloud.email) return notify('Log in under Account to invite friends')
+            signedIn={cloud.signedIn}
+            onInvite={async () => {
+              if (!cloud.signedIn) {
+                // No account yet: start guest sync, then make the code once this phone's data is online.
+                const problem = await cloud.startGuest()
+                if (problem) return notify(problem)
+                setInviteAfterSync(openFriend.id)
+                return notify('Turning on sync…')
+              }
               const code = openFriend.inviteCode ?? newInviteCode()
               if (!openFriend.inviteCode)
                 setState((s) => ({
@@ -324,7 +340,7 @@ export default function App() {
                 }))
               void share(
                 'Join me on Splitfriend',
-                `Join me on Splitfriend so we can share expenses. Install the app, create an account, then open Account and enter invite code ${code}`,
+                `Join me on Splitfriend so we can share expenses. Install the app, open Account and enter invite code ${code}`,
               )
             }}
             onRemove={() => {
@@ -407,7 +423,7 @@ export default function App() {
           {...ctx}
           entry={state.entries.find((e) => e.id === modal.entry.id) ?? modal.entry}
           group={modal.group}
-          signedIn={!!cloud.email}
+          signedIn={cloud.signedIn}
           onEdit={(entry) => setModal({ type: 'expense', group: modal.group, entry })}
           onCopy={(entry) => setModal({ type: 'expense', group: modal.group, entry, copy: true })}
           onComment={(text) =>
@@ -430,7 +446,7 @@ export default function App() {
           group={modal.group}
           entry={modal.entry}
           copy={modal.copy}
-          upload={cloud.email ? uploadReceipt : undefined}
+          upload={cloud.signedIn ? uploadReceipt : undefined}
           onSave={(e) => saveEntry(e, modal.group)}
           onDelete={() => modal.entry && deleteEntry(modal.entry)}
           onClose={() => setModal(null)}
@@ -800,7 +816,7 @@ function FriendView({
             <p className="muted">
               {person?.inviteCode
                 ? `Invite code ${person.inviteCode}. ${person.name} has not joined yet.`
-                : `${person?.name} is not on Splitfriend yet. Invite them to see and add shared expenses from their own phone.`}
+                : `${person?.name} is not on Splitfriend yet. Invite them to see and add shared expenses from their own phone. No account needed.`}
             </p>
             <button className="btn small ghost" onClick={onInvite}>
               {person?.inviteCode ? 'Share code' : 'Invite'}
@@ -1670,7 +1686,9 @@ function Account({
       <h2>Your data</h2>
       <section className="card">
         <p className="muted">
-          {cloud.email
+          {cloud.guest
+            ? 'Your data syncs as a guest and is tied to this phone. Add an email above, or keep a backup, so you cannot lose it.'
+            : cloud.signedIn
             ? 'Your data is saved to your account. You can also download a copy.'
             : 'Everything is stored only on this device. Keep a backup so you can restore it or move to another phone.'}
         </p>
@@ -1678,7 +1696,7 @@ function Account({
           <button className="btn ghost" onClick={backup}>
             Back up
           </button>
-          {!cloud.email && (
+          {!cloud.signedIn && (
             <button className="btn ghost" onClick={() => fileRef.current?.click()}>
               Restore
             </button>
@@ -1695,7 +1713,7 @@ function Account({
             e.target.value = ''
           }}
         />
-        {!cloud.email && (
+        {!cloud.signedIn && (
           <HoldButton
             className="link danger-text"
             onConfirm={() => {
@@ -1719,6 +1737,23 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
   const [reset, setReset] = useState<'off' | 'request' | 'finish'>('off')
   const [proof, setProof] = useState('')
+  const [upgrade, setUpgrade] = useState<'off' | 'request' | 'finish'>('off')
+
+  // A code typed before sync existed is used as soon as this phone is online as a guest.
+  const [joinAfterSync, setJoinAfterSync] = useState(false)
+  useEffect(() => {
+    if (!joinAfterSync || !cloud.signedIn || cloud.loading) return
+    setJoinAfterSync(false)
+    setBusy(true)
+    void cloud.redeem(code).then((problem) => {
+      setBusy(false)
+      if (problem) return setMessage({ text: problem, error: true })
+      setCode('')
+      notify('Joined! Shared groups and expenses are now on this phone.')
+    })
+    // runs once per join; the code and helpers are read as they are at that moment
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joinAfterSync, cloud.signedIn, cloud.loading])
 
   const run = async (action: () => Promise<string | null>, done?: () => void) => {
     setBusy(true)
@@ -1741,7 +1776,7 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
     </p>
   )
 
-  if (!cloud.email && reset !== 'off')
+  if (!cloud.signedIn && reset !== 'off')
     return (
       <form
         className="card"
@@ -1809,8 +1844,29 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
       </form>
     )
 
-  if (!cloud.email)
+  if (!cloud.signedIn)
     return (
+      <>
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!code.trim()) return
+          void run(cloud.startGuest, () => setJoinAfterSync(true))
+        }}
+      >
+        <p className="muted">No account needed: enter a friend's invite code to share expenses with them straight away.</p>
+        <label className="field">
+          Invite code
+          <span className="add-person">
+            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" aria-label="Invite code" />
+            <button className="btn small" type="submit" disabled={busy} aria-busy={busy}>
+              Join
+            </button>
+          </span>
+        </label>
+        <p className="muted hint">To invite someone yourself, open a friend and tap Invite.</p>
+      </form>
       <form
         className="card"
         onSubmit={(e) => {
@@ -1856,6 +1912,7 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
           Forgot password?
         </button>
       </form>
+      </>
     )
 
   return (
@@ -1863,7 +1920,7 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
       <p className="sync-line">
         <span className={`dot ${cloud.status}`} aria-hidden />
         <span className="row-main">
-          {cloud.email}
+          {cloud.guest ? 'Guest on this phone' : cloud.email}
           <small>
             {cloud.status === 'synced' ? 'Synced' : cloud.status === 'syncing' ? 'Syncing…' : 'Offline. Changes will sync when you are back online.'}
           </small>
@@ -1892,9 +1949,84 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
           </span>
         </label>
       </form>
+      {cloud.guest && upgrade === 'off' && (
+        <>
+          <p className="notice">
+            You are syncing without an account. If this phone is lost or the app is removed, this data cannot be opened again. Add an email
+            to keep it safe and use it on other phones.
+          </p>
+          <div className="actions">
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setUpgrade('request')
+                setMessage(null)
+              }}
+            >
+              Add email and password
+            </button>
+          </div>
+        </>
+      )}
+      {cloud.guest && upgrade !== 'off' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            const mail = email.trim()
+            if (!/^\S+@\S+\.\S+$/.test(mail)) return setMessage({ text: 'Enter a valid email address.', error: true })
+            if (upgrade === 'request')
+              return void run(
+                () => cloud.addEmail(mail),
+                () => {
+                  setUpgrade('finish')
+                  setMessage({ text: `We sent an email to ${mail}.`, error: false })
+                },
+              )
+            if (password.length < 6) return setMessage({ text: 'Use a password of at least 6 characters.', error: true })
+            void run(
+              () => cloud.confirmEmail(mail, proof, password),
+              () => {
+                setUpgrade('off')
+                setProof('')
+                setPassword('')
+                notify('Email added. You can now log in on any phone.')
+              },
+            )
+          }}
+        >
+          <label className="field">
+            Email
+            <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </label>
+          {upgrade === 'finish' && (
+            <>
+              <p className="muted hint">
+                Open the email, then enter its 6-digit code here. If it only has a link, do not open it: press and hold it, copy the link and
+                paste it here.
+              </p>
+              <label className="field">
+                Code or link from the email
+                <input value={proof} onChange={(e) => setProof(e.target.value)} autoComplete="one-time-code" />
+              </label>
+              <label className="field">
+                Choose a password
+                <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </label>
+            </>
+          )}
+          <div className="actions">
+            <button className="btn" type="submit" disabled={busy} aria-busy={busy}>
+              {upgrade === 'request' ? 'Send confirmation email' : 'Save email and password'}
+            </button>
+            <button className="btn ghost" type="button" onClick={() => setUpgrade(upgrade === 'finish' ? 'request' : 'off')}>
+              Back
+            </button>
+          </div>
+        </form>
+      )}
       {note}
       <HoldButton className="link danger-text" onConfirm={() => void cloud.signOut()}>
-        Hold to log out
+        {cloud.guest ? 'Hold to stop syncing and erase this phone' : 'Hold to log out'}
       </HoldButton>
     </section>
   )

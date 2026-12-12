@@ -112,8 +112,18 @@ const saveSnapshot = (rows: Rows | null) => {
 }
 
 export interface Cloud {
-  /** Signed-in email, or null when using the app without an account. */
+  /** Signed-in email, or null when using the app without an account or as a guest. */
   email: string | null
+  /** True while this phone is syncing, with an account or as a guest. */
+  signedIn: boolean
+  /** Syncing without an email: the data is tied to this phone until an email is added. */
+  guest: boolean
+  /** Start syncing as a guest, with no email or password. Resolves to an error message or null. */
+  startGuest: () => Promise<string | null>
+  /** Guest only: send a confirmation email to this address. Resolves to an error message or null. */
+  addEmail: (email: string) => Promise<string | null>
+  /** Guest only: finish with the code or link from that email and set a password. */
+  confirmEmail: (email: string, codeOrLink: string, password: string) => Promise<string | null>
   status: SyncStatus
   /** Signed in, but the first load from the account has not arrived yet. */
   loading: boolean
@@ -139,7 +149,7 @@ export function useCloud(
   setState: (f: (s: AppState) => AppState) => void,
   notify: (text: string) => void,
 ): Cloud {
-  const [user, setUser] = useState<{ id: string; email: string } | null>(null)
+  const [user, setUser] = useState<{ id: string; email: string; guest: boolean } | null>(null)
   const [status, setStatus] = useState<SyncStatus>('syncing')
   const [loaded, setLoaded] = useState(false)
   const stateRef = useRef(state)
@@ -212,7 +222,12 @@ export function useCloud(
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       const u = session?.user
-      setUser((cur) => (u ? (cur?.id === u.id ? cur : { id: u.id, email: u.email ?? '' }) : null))
+      setUser((cur) => {
+        if (!u) return null
+        const next = { id: u.id, email: u.email ?? '', guest: !!u.is_anonymous }
+        // Keep the same object unless something changed, so syncing does not restart for nothing.
+        return cur && cur.id === next.id && cur.email === next.email && cur.guest === next.guest ? cur : next
+      })
     })
     return () => data.subscription.unsubscribe()
   }, [])
@@ -281,7 +296,28 @@ export function useCloud(
   }, [user, sync])
 
   return {
-    email: user?.email ?? null,
+    email: user?.email || null,
+    signedIn: !!user,
+    guest: !!user?.guest,
+    startGuest: async () => {
+      const { error } = await supabase.auth.signInAnonymously()
+      if (!error) return null
+      return error.code === 'anonymous_provider_disabled'
+        ? 'Syncing without an account is not switched on yet. Log in or create an account instead.'
+        : error.status
+          ? error.message
+          : 'Could not reach the server. Check your connection.'
+    },
+    addEmail: async (email) => (await supabase.auth.updateUser({ email })).error?.message ?? null,
+    confirmEmail: async (email, codeOrLink, password) => {
+      const proof = parseResetProof(codeOrLink)
+      if (!proof) return 'Enter the 6-digit code from the email, or paste the link.'
+      const verified = await supabase.auth.verifyOtp(
+        'code' in proof ? { email, token: proof.code, type: 'email_change' } : { token_hash: proof.tokenHash, type: 'email_change' },
+      )
+      if (verified.error) return 'That code or link is wrong or has expired. Send the email again and retry.'
+      return (await supabase.auth.updateUser({ password })).error?.message ?? null
+    },
     status,
     loading: !!user && !loaded,
     refresh: () => sync(true),
