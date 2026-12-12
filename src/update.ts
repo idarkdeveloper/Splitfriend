@@ -3,6 +3,10 @@ import { useCallback, useEffect, useState } from 'react'
 export const APP_VERSION = __APP_VERSION__
 const LATEST = 'https://api.github.com/repos/idarkdeveloper/splitfriend/releases/latest'
 
+const BUILD_FILE = 'https://raw.githubusercontent.com/idarkdeveloper/Splitfriend/ccr-9d64f588-pxkajc/android/app/build.gradle'
+/** Always points at the newest published APK. */
+const DOWNLOAD = 'https://github.com/idarkdeveloper/Splitfriend/releases/latest/download/Splitfriend.apk'
+
 export interface Update {
   version: string
   /** Direct download of the new APK. */
@@ -32,6 +36,27 @@ export function toUpdate(release: unknown, current: string): Update | null {
   return { version, url: apk.browser_download_url, notes: typeof r.body === 'string' ? r.body.trim() : '' }
 }
 
+async function latestRelease(): Promise<Update | null> {
+  const res = await fetch(LATEST, { headers: { Accept: 'application/vnd.github+json' } })
+  if (!res.ok) throw new Error(String(res.status))
+  return toUpdate(await res.json(), APP_VERSION)
+}
+
+/**
+ * Second way to find the newest version, for when the first is refused (it allows only so many
+ * questions an hour from one network): read the version number straight from the app's build file.
+ */
+async function latestFromSource(): Promise<Update | null> {
+  const res = await fetch(BUILD_FILE, { cache: 'no-store' })
+  if (!res.ok) throw new Error(String(res.status))
+  return fromBuildFile(await res.text(), APP_VERSION)
+}
+
+export function fromBuildFile(text: string, current: string): Update | null {
+  const version = /versionName "(\d+(?:\.\d+)*)"/.exec(text)?.[1]
+  return version && isNewer(version, current) ? { version, url: DOWNLOAD, notes: '' } : null
+}
+
 export type UpdateState = 'idle' | 'checking' | 'current' | 'failed'
 
 /** Looks for a newer version when the app opens and whenever it comes back to the front (at most every 3 hours). */
@@ -41,9 +66,7 @@ export function useUpdate() {
   const check = useCallback(async () => {
     setState('checking')
     try {
-      const res = await fetch(LATEST, { headers: { Accept: 'application/vnd.github+json' } })
-      if (!res.ok) throw new Error(String(res.status))
-      const found = toUpdate(await res.json(), APP_VERSION)
+      const found = await latestRelease().catch(latestFromSource)
       setUpdate(found)
       setState(found ? 'idle' : 'current')
     } catch {

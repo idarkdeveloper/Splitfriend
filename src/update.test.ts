@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNewer, toUpdate } from './update'
+import { fromBuildFile, isNewer, toUpdate } from './update'
 
 describe('updates', () => {
   it('compares versions number by number', () => {
@@ -16,5 +16,11 @@ describe('updates', () => {
     expect(toUpdate({ ...release, assets: [] }, '2.5')).toBeNull()
     expect(toUpdate({ tag_name: 'nightly' }, '2.5')).toBeNull()
     expect(toUpdate(null, '2.5')).toBeNull()
+  })
+  it('reads the newest version from the build file', () => {
+    const file = 'defaultConfig {\n  versionCode 17\n  versionName "2.6"\n}'
+    expect(fromBuildFile(file, '2.5')?.version).toBe('2.6')
+    expect(fromBuildFile(file, '2.6')).toBeNull()
+    expect(fromBuildFile('nothing here', '2.5')).toBeNull()
   })
 })
