@@ -15,6 +15,7 @@ import {
   ME,
   categoryLabel,
   emptyState,
+  hashPin,
   isBackup,
   makeFormatter,
   today,
@@ -35,6 +36,7 @@ type Modal =
   | { type: 'group'; group?: Group }
   | { type: 'pick' }
   | { type: 'friend' }
+  | { type: 'pin' }
   | null
 interface Toast {
   text: string
@@ -43,6 +45,11 @@ interface Toast {
 
 /** Views get the shared context plus a way to name any group, including one-to-one ones. */
 type ViewCtx = Ctx & { groupLabel: (g: Group) => string }
+
+const daysAgo = (n: number) => {
+  const d = new Date(Date.now() - n * 86_400_000)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 
@@ -87,6 +94,18 @@ export default function App() {
   const openScreen = (next: Screen) => navigate(next.name === 'tabs' ? 'back' : 'forward', () => setScreen(next))
   const [modal, setModal] = useState<Modal>(null)
   const [toast, setToast] = useState<Toast | null>(null)
+
+  // App lock: ask for the PIN when the app opens, and again after it has been in the background for a minute.
+  const [locked, setLocked] = useState(() => !!state.pin)
+  useEffect(() => {
+    let hiddenAt = 0
+    const onChange = () => {
+      if (document.visibilityState === 'hidden') hiddenAt = Date.now()
+      else if (hiddenAt && Date.now() - hiddenAt > 60_000) setLocked(true)
+    }
+    document.addEventListener('visibilitychange', onChange)
+    return () => document.removeEventListener('visibilitychange', onChange)
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = state.theme
@@ -157,6 +176,20 @@ export default function App() {
       />
     )
 
+  if (locked && state.pin)
+    return (
+      <Lock
+        hash={state.pin}
+        onOpen={() => setLocked(false)}
+        onReset={() => {
+          if (cloud.email) void cloud.signOut()
+          else setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+          setLocked(false)
+        }}
+        signedIn={!!cloud.email}
+      />
+    )
+
   const saveEntry = (entry: Entry, group: Group) => {
     const isNew = !state.entries.some((e) => e.id === entry.id)
     transition('swap', () => {
@@ -177,7 +210,11 @@ export default function App() {
     const gone = state.entries.filter((e) => ids.includes(e.id))
     if (!gone.length) return
     transition('swap', () => {
-      setState((s) => ({ ...s, entries: s.entries.filter((e) => !ids.includes(e.id)) }))
+      setState((s) => ({
+        ...s,
+        entries: s.entries.filter((e) => !ids.includes(e.id)),
+        trash: [...gone.map((entry) => ({ entry, at: today() })), ...(s.trash ?? [])].filter((t) => t.at >= daysAgo(30)).slice(0, 60),
+      }))
       setModal(null)
     })
     notify(gone.length > 1 ? `${gone.length} items deleted` : gone[0].kind === 'payment' ? 'Payment deleted' : 'Expense deleted', state)
@@ -310,7 +347,7 @@ export default function App() {
             onOpen={openEntry}
           />
         ) : (
-          <Account state={state} setState={setState} notify={notify} cloud={cloud} />
+          <Account state={state} setState={setState} notify={notify} cloud={cloud} money={money} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} />
         )}
       </main>
 
@@ -477,6 +514,16 @@ export default function App() {
               setModal(null)
             })
             notify(`${name} added`)
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.type === 'pin' && (
+        <PinSetup
+          onSave={(pin) => {
+            setState((s) => ({ ...s, pin }))
+            setModal(null)
+            notify('App lock turned on. PIN added.')
           }}
           onClose={() => setModal(null)}
         />
@@ -779,7 +826,26 @@ function FriendView({
 }
 
 function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string) => void; onNew: () => void }) {
-  const groups = state.groups.filter((g) => !g.direct)
+  const all = state.groups.filter((g) => !g.direct)
+  const isSettled = (g: Group) => state.entries.some((e) => e.groupId === g.id) && groupTransfers(state.entries, g.id).length === 0
+  const groups = all.filter((g) => !isSettled(g))
+  const settled = all.filter(isSettled)
+  const [showSettled, setShowSettled] = useState(false)
+  const row = (g: Group) => {
+    const net = Object.values(balancesWith(state.entries, [g.id], ME)).reduce((a, b) => a + b, 0)
+    return (
+      <li key={g.id}>
+        <button className="row row-btn" onClick={() => onOpen(g.id)}>
+          <span className="group-emoji">{g.emoji}</span>
+          <span className="row-main">
+            {g.name}
+            <small>{g.memberIds.length} members</small>
+          </span>
+          <Balance cents={net} money={money} self />
+        </button>
+      </li>
+    )
+  }
   return (
     <>
       <div className="section-head">
@@ -788,26 +854,20 @@ function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string
           + New group
         </button>
       </div>
-      {groups.length === 0 ? (
+      {all.length === 0 ? (
         <Empty text="Create a group for a trip, a flat or a night out." />
+      ) : groups.length === 0 ? (
+        <Empty text="Every group is settled up." />
       ) : (
-        <ul className="list">
-          {groups.map((g) => {
-            const net = Object.values(balancesWith(state.entries, [g.id], ME)).reduce((a, b) => a + b, 0)
-            return (
-              <li key={g.id}>
-                <button className="row row-btn" onClick={() => onOpen(g.id)}>
-                  <span className="group-emoji">{g.emoji}</span>
-                  <span className="row-main">
-                    {g.name}
-                    <small>{g.memberIds.length} members</small>
-                  </span>
-                  <Balance cents={net} money={money} self />
-                </button>
-              </li>
-            )
-          })}
-        </ul>
+        <ul className="list">{groups.map(row)}</ul>
+      )}
+      {settled.length > 0 && (
+        <>
+          <button className="link fold" aria-expanded={showSettled} onClick={() => transition('swap', () => setShowSettled((v) => !v))}>
+            {showSettled ? 'Hide' : 'Show'} settled groups ({settled.length})
+          </button>
+          {showSettled && <ul className="list">{settled.map(row)}</ul>}
+        </>
       )}
     </>
   )
@@ -1228,6 +1288,18 @@ function Insights({ state, money }: Ctx) {
           </span>
         )}
       </p>
+      {!!state.budget && (
+        <div className="budget">
+          <div className="bar">
+            <i className={current.cents > state.budget ? 'over' : ''} style={{ width: `${Math.min(100, (current.cents / state.budget) * 100)}%` }} />
+          </div>
+          <small className={current.cents > state.budget ? 'neg' : 'muted'}>
+            {current.cents > state.budget
+              ? `${money(current.cents - state.budget)} over your ${money(state.budget)} budget`
+              : `${money(state.budget - current.cents)} left of your ${money(state.budget)} budget`}
+          </small>
+        </div>
+      )}
       <div className="months" role="img" aria-label="Your share of expenses for the last six months">
         {months.map((m) => (
           <div key={m.month} className={m.month === current.month ? 'month now' : 'month'}>
@@ -1418,12 +1490,30 @@ function Account({
   setState,
   notify,
   cloud,
+  money,
+  groupLabel,
+  onSetPin,
 }: {
   state: AppState
   setState: (f: (s: AppState) => AppState) => void
   notify: (text: string, undoTo?: AppState) => void
   cloud: Cloud
+  money: Ctx['money']
+  groupLabel: (g: Group) => string
+  onSetPin: () => void
 }) {
+  const trash = (state.trash ?? []).filter((t) => t.at >= daysAgo(30))
+  const restoreEntry = (entry: Entry) => {
+    if (!state.groups.some((g) => g.id === entry.groupId)) return notify('That group no longer exists, so this cannot be restored')
+    transition('swap', () =>
+      setState((s) => ({
+        ...s,
+        entries: s.entries.some((e) => e.id === entry.id) ? s.entries : [...s.entries, entry],
+        trash: (s.trash ?? []).filter((t) => t.entry.id !== entry.id),
+      })),
+    )
+    notify(entry.kind === 'payment' ? 'Payment restored' : 'Expense restored')
+  }
   const fileRef = useRef<HTMLInputElement>(null)
 
   const backup = async () => {
@@ -1497,6 +1587,83 @@ function Account({
         </div>
       </section>
 
+      <h2>Budget and lock</h2>
+      <section className="card">
+        <label className="field">
+          Monthly budget ({state.currency})
+          <input
+            inputMode="decimal"
+            placeholder="No budget"
+            defaultValue={state.budget ? String(state.budget / 100) : ''}
+            onChange={(e) => {
+              const value = Math.round(Number(e.target.value) * 100)
+              setState((s) => ({ ...s, budget: Number.isFinite(value) && value > 0 ? value : undefined }))
+            }}
+          />
+        </label>
+        <p className="muted hint">Your share of expenses each month is measured against this on the Activity tab.</p>
+        <p className="field-label">App lock</p>
+        {state.pin ? (
+          <>
+            <p className="muted hint">🔒 A PIN is asked for when the app opens.</p>
+            <div className="actions">
+              <button className="btn ghost" onClick={onSetPin}>
+                Change PIN
+              </button>
+              <HoldButton
+                onConfirm={() => {
+                  setState((s) => ({ ...s, pin: undefined }))
+                  notify('App lock turned off')
+                }}
+              >
+                Hold to turn off
+              </HoldButton>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted hint">Ask for a 4-digit PIN whenever the app is opened.</p>
+            <div className="actions">
+              <button className="btn ghost" onClick={onSetPin}>
+                Set a PIN
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      {trash.length > 0 && (
+        <>
+          <h2>Recently deleted</h2>
+          <section className="card">
+            <p className="muted hint">Deleted on this phone in the last 30 days.</p>
+            <ul className="list plain">
+              {trash.slice(0, 20).map(({ entry }) => {
+                const group = state.groups.find((g) => g.id === entry.groupId)
+                return (
+                  <li key={entry.id} className="row">
+                    <span className="group-emoji">{entry.kind === 'payment' ? '💸' : (entry.category ?? '🧾')}</span>
+                    <span className="row-main">
+                      {entry.kind === 'payment' ? 'Payment' : entry.description}
+                      <small>
+                        {money(entry.amount)} · {shortDate(entry.date)}
+                        {group ? ` · ${groupLabel(group)}` : ''}
+                      </small>
+                    </span>
+                    <button className="btn small ghost" onClick={() => restoreEntry(entry)}>
+                      Restore
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            <HoldButton className="link danger-text" onConfirm={() => setState((s) => ({ ...s, trash: [] }))}>
+              Hold to empty
+            </HoldButton>
+          </section>
+        </>
+      )}
+
       <h2>Sync with friends</h2>
       <SyncCard cloud={cloud} notify={notify} />
 
@@ -1532,7 +1699,7 @@ function Account({
           <HoldButton
             className="link danger-text"
             onConfirm={() => {
-              setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme }))
+              setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme, pin: s.pin, budget: s.budget }))
               notify('All data cleared', state)
             }}
           >
@@ -1730,5 +1897,106 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
         Hold to log out
       </HoldButton>
     </section>
+  )
+}
+
+const PIN_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
+
+/** Four dots and a number pad. Calls `onDone` with each complete 4-digit entry and clears when told it was wrong. */
+function PinPad({ onDone, wrong }: { onDone: (pin: string) => void; wrong: number }) {
+  const [digits, setDigits] = useState('')
+  const [bad, setBad] = useState(false)
+  useEffect(() => {
+    setDigits('')
+    if (!wrong) return
+    setBad(true)
+    const t = setTimeout(() => setBad(false), 700)
+    return () => clearTimeout(t)
+  }, [wrong])
+  const press = (key: string) => {
+    buzz(6)
+    if (key === '⌫') return setDigits((d) => d.slice(0, -1))
+    if (digits.length >= 4) return
+    const next = digits + key
+    setDigits(next)
+    if (next.length === 4) setTimeout(() => onDone(next), 140)
+  }
+  return (
+    <div className="pin">
+      <div className={bad ? 'pin-dots wrong' : 'pin-dots'} role="status" aria-label={`${digits.length} of 4 digits entered`}>
+        {[0, 1, 2, 3].map((i) => (
+          <i key={i} className={i < digits.length ? 'on' : ''} />
+        ))}
+      </div>
+      <div className="pin-pad">
+        {PIN_KEYS.map((k, i) =>
+          k ? (
+            <button key={k} type="button" onClick={() => press(k)} aria-label={k === '⌫' ? 'Delete' : k}>
+              {k}
+            </button>
+          ) : (
+            <span key={i} />
+          ),
+        )}
+      </div>
+    </div>
+  )
+}
+
+function PinSetup({ onSave, onClose }: { onSave: (hash: string) => void; onClose: () => void }) {
+  const [first, setFirst] = useState('')
+  const [wrong, setWrong] = useState(0)
+  return (
+    <Sheet title={first ? 'Enter the PIN again' : 'Choose a 4-digit PIN'} onClose={onClose}>
+      <PinPad
+        key={first ? 'again' : 'first'}
+        wrong={wrong}
+        onDone={(pin) => {
+          if (!first) return setFirst(pin)
+          if (pin === first) return void hashPin(pin).then(onSave)
+          buzz([30, 40, 30])
+          setFirst('')
+          setWrong((n) => n + 1)
+        }}
+      />
+      <p className="muted hint center">{wrong && !first ? 'Those did not match. Start again.' : 'You will be asked for it each time the app opens.'}</p>
+    </Sheet>
+  )
+}
+
+function Lock({ hash, onOpen, onReset, signedIn }: { hash: string; onOpen: () => void; onReset: () => void; signedIn: boolean }) {
+  const [wrong, setWrong] = useState(0)
+  const [forgot, setForgot] = useState(false)
+  return (
+    <div className="app welcome lock">
+      <img className="logo big" src={logoUrl} alt="" />
+      <h1>Enter your PIN</h1>
+      <PinPad
+        wrong={wrong}
+        onDone={(pin) =>
+          void hashPin(pin).then((h) => {
+            if (h === hash) return onOpen()
+            buzz([30, 40, 30])
+            setWrong((n) => n + 1)
+          })
+        }
+      />
+      {forgot ? (
+        <div className="card">
+          <p className="muted">
+            {signedIn
+              ? 'Resetting logs you out and removes the PIN. Your data stays in your account: log in again to get it back.'
+              : 'Resetting removes the PIN and deletes everything stored in the app on this phone. This cannot be undone.'}
+          </p>
+          <HoldButton className="btn danger wide" onConfirm={onReset}>
+            Hold to reset
+          </HoldButton>
+        </div>
+      ) : (
+        <button className="link" onClick={() => setForgot(true)}>
+          Forgot PIN?
+        </button>
+      )}
+    </div>
   )
 }

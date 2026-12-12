@@ -36,6 +36,12 @@ describe('allocate', () => {
 })
 
 describe('computeSplit', () => {
+  it('shares what is left equally after adjustments', () => {
+    expect(computeSplit('adjust', 1000, ['a', 'b', 'c'], { a: '1.00' })).toEqual({ ok: true, splits: { a: 400, b: 300, c: 300 } })
+    expect(computeSplit('adjust', 1000, ['a', 'b'], {})).toEqual({ ok: true, splits: { a: 500, b: 500 } })
+    expect(computeSplit('adjust', 1000, ['a', 'b'], { a: '11' }).ok).toBe(false)
+    expect(computeSplit('adjust', 1000, ['a', 'b'], { a: 'x' }).ok).toBe(false)
+  })
   it('splits equally', () => {
     expect(computeSplit('equal', 1000, ['a', 'b', 'c'], {})).toEqual({
       ok: true,

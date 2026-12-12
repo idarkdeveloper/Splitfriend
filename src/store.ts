@@ -17,6 +17,18 @@ export interface AppState {
   people: Person[]
   groups: Group[]
   entries: Entry[]
+  /** What I plan to spend in a month, in cents. Kept on this device. */
+  budget?: number
+  /** Hash of the app-lock PIN. Kept on this device. */
+  pin?: string
+  /** Recently deleted entries, newest first, so they can be restored. Kept on this device. */
+  trash?: { entry: Entry; at: string }[]
+}
+
+/** The PIN is stored as a hash, never as typed. */
+export async function hashPin(pin: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`splitfriend:${pin}`))
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 const KEY = 'splitfriend:v1'

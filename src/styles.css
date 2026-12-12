@@ -2255,3 +2255,104 @@ html.selecting .fab {
     transform: translateX(-50%);
   }
 }
+
+/* ---------- Budget, app lock, recently deleted ---------- */
+.budget {
+  margin: calc(var(--space-2) * -1) 0 var(--space-4);
+}
+
+.budget .bar {
+  margin-bottom: var(--space-1);
+}
+
+.bar i.over {
+  background: var(--neg);
+}
+
+.hint {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-s);
+}
+
+.center {
+  text-align: center;
+}
+
+.link.fold {
+  margin: var(--space-3) auto;
+}
+
+.pin {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) 0;
+}
+
+.pin-dots {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.pin-dots i {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--primary);
+  border-radius: 50%;
+  transition:
+    background 0.15s,
+    transform 0.3s var(--spring);
+}
+
+.pin-dots i.on {
+  background: var(--primary);
+  transform: scale(1.2);
+}
+
+.pin-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 72px);
+  gap: var(--space-3) var(--space-5);
+}
+
+.pin-pad button {
+  height: 72px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--ink);
+  font-size: var(--text-xl);
+  font-weight: 650;
+  transition: transform 0.25s var(--spring);
+}
+
+.pin-pad button:active {
+  transform: scale(0.88);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.lock h1 {
+  margin-bottom: 0;
+}
+
+.lock .card {
+  width: 100%;
+}
+
+.pin-dots.wrong {
+  animation: shake 0.4s var(--ease-out);
+}
+
+.pin-dots.wrong i {
+  border-color: var(--neg);
+}
+
+/* The toast must never block the button underneath it; only its own Undo takes touches. */
+.toast {
+  pointer-events: none;
+}
+
+.toast button {
+  pointer-events: auto;
+}

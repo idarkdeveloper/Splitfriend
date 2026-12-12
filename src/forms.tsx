@@ -85,7 +85,7 @@ async function shrinkPhoto(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode failed'))), 'image/jpeg', 0.72))
 }
 
-const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares' }
+const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares', adjust: 'Equally + extras' }
 
 export function ExpenseForm({
   money,
@@ -302,7 +302,7 @@ export function ExpenseForm({
                     className="split-input"
                     inputMode="decimal"
                     aria-label={`${SPLIT_LABELS[splitType]} for ${nameOf(id)}`}
-                    placeholder={splitType === 'exact' ? '0.00' : splitType === 'percent' ? '%' : 'shares'}
+                    placeholder={splitType === 'exact' ? '0.00' : splitType === 'adjust' ? '+ extra' : splitType === 'percent' ? '%' : 'shares'}
                     value={inputs[id] ?? ''}
                     onChange={(e) => setInputs((cur) => ({ ...cur, [id]: e.target.value }))}
                   />

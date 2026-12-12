@@ -84,7 +84,7 @@ export function advanceRepeats(entries: Entry[], today: string): Entry[] {
   return out
 }
 
-export type SplitType = 'equal' | 'exact' | 'percent' | 'shares'
+export type SplitType = 'equal' | 'exact' | 'percent' | 'shares' | 'adjust'
 
 export interface Transfer {
   from: string
@@ -181,6 +181,16 @@ export function computeSplit(
       return { ok: false, error: `Amounts are ${diff} ${sum < total ? 'short of' : 'over'} the total.` }
     }
     return { ok: true, splits: zip(parts) }
+  }
+
+  if (type === 'adjust') {
+    // Each person's extra comes off the top; what is left is shared equally.
+    const extras = participants.map((p) => ((inputs[p] ?? '').trim() ? parseCents(inputs[p]) : 0))
+    if (extras.some((x) => x === null)) return { ok: false, error: 'Enter valid adjustment amounts.' }
+    const extra = (extras as number[]).reduce((a, b) => a + b, 0)
+    if (extra > total) return { ok: false, error: 'The adjustments add up to more than the total.' }
+    const base = allocate(total - extra, participants.map(() => 1))
+    return { ok: true, splits: zip(base.map((b, i) => b + (extras as number[])[i])) }
   }
 
   const weights = participants.map((p) => Number(inputs[p] ?? ''))
