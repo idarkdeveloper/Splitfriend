@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { advanceRepeats, allocate, balancesWith, computeSplit, evalAmount, monthlyShare, netBalances, nextRepeatDate, parseCents, repeatId, simplifyDebts, toCsv, type Entry } from './money'
+import { advanceRepeats, allocate, balancesWith, computeSplit, evalAmount, itemSplit, scaleSplit, monthlyShare, netBalances, nextRepeatDate, parseCents, repeatId, simplifyDebts, toCsv, type Entry } from './money'
 
 const entry = (e: Partial<Entry> & Pick<Entry, 'amount' | 'paidBy' | 'splits'>): Entry => ({
   id: Math.random().toString(36),
@@ -32,6 +32,26 @@ describe('allocate', () => {
   it('respects weights', () => {
     expect(allocate(1000, [50, 30, 20])).toEqual([500, 300, 200])
     expect(allocate(999, [2, 1])).toEqual([666, 333])
+  })
+})
+
+describe('itemSplit', () => {
+  it('shares each item between the people who had it and spreads the rest in proportion', () => {
+    const items = [
+      { name: 'Pizza', cents: 1000, who: ['a', 'b'] },
+      { name: 'Juice', cents: 200, who: ['a'] },
+    ]
+    expect(itemSplit(1200, items)).toEqual({ ok: true, splits: { a: 700, b: 500 } })
+    // 240 of tax and tip on top: a had 700 of 1200, b had 500
+    expect(itemSplit(1440, items)).toEqual({ ok: true, splits: { a: 840, b: 600 } })
+    expect(itemSplit(1000, items).ok).toBe(false)
+    expect(itemSplit(1200, [{ name: 'Pizza', cents: 1000, who: [] }]).ok).toBe(false)
+    expect(itemSplit(1200, []).ok).toBe(false)
+  })
+  it('resizes a split to a new total without losing a cent', () => {
+    const out = scaleSplit({ a: 700, b: 500 }, 333333)
+    expect(out.a + out.b).toBe(333333)
+    expect(out.a).toBeGreaterThan(out.b)
   })
 })
 

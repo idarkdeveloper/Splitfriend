@@ -315,6 +315,9 @@ export default function App() {
             onOpenEntry={openEntry}
             onSettle={(transfer) => setModal({ type: 'settle', group: openGroup, transfer })}
             onShare={share}
+            onSaveNote={(note) =>
+              setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, note: note || undefined } : g)) }))
+            }
             onExport={async () => {
               const entries = state.entries.filter((e) => e.groupId === openGroup.id)
               const result = await exportFile(
@@ -334,6 +337,21 @@ export default function App() {
             onAddExpense={() => setModal({ type: 'expense', group: directGroup(openFriend.id) })}
             onOpenEntry={openEntry}
             onSettle={(group, transfer) => setModal({ type: 'settle', group, transfer })}
+            onSettleAll={(open) => {
+              const payments = open.map(({ group, transfer }): Entry => ({
+                id: uid(),
+                groupId: group.id,
+                kind: 'payment',
+                description: 'Payment',
+                amount: transfer.amount,
+                paidBy: transfer.from,
+                splits: { [transfer.to]: transfer.amount },
+                date: today(),
+              }))
+              transition('swap', () => setState((s) => ({ ...s, entries: [...s.entries, ...payments] })))
+              buzz(12)
+              notify('Payment recorded', state)
+            }}
             onRemind={(cents) =>
               share(
                 'Splitfriend reminder',
@@ -757,6 +775,7 @@ function FriendView({
   onAddExpense,
   onOpenEntry,
   onSettle,
+  onSettleAll,
   onRemind,
   onInvite,
   onRemove,
@@ -767,6 +786,7 @@ function FriendView({
   onAddExpense: () => void
   onOpenEntry: (e: Entry) => void
   onSettle: (g: Group, t: Transfer) => void
+  onSettleAll: (open: { group: Group; transfer: Transfer }[]) => void
   onRemind: (cents: number) => void
   onInvite: () => void
   onRemove: () => void
@@ -821,6 +841,11 @@ function FriendView({
         {total > 0 && (
           <button className="btn ghost" onClick={() => onRemind(total)}>
             Remind
+          </button>
+        )}
+        {open.length > 1 && (
+          <button className="btn ghost" onClick={() => onSettleAll(open.map((r) => ({ group: r.group, transfer: r.transfer! })))}>
+            Settle all
           </button>
         )}
       </div>
@@ -1108,9 +1133,11 @@ function GroupView({
   onOpenEntry,
   onSettle,
   onShare,
+  onSaveNote,
   onExport,
 }: ViewCtx & {
   group: Group
+  onSaveNote: (note: string) => void
   onAddExpense: () => void
   onOpenEntry: (e: Entry) => void
   onSettle: (t?: Transfer) => void
@@ -1118,6 +1145,7 @@ function GroupView({
   onExport: () => void
 }) {
   const [section, setSection] = useState<'expenses' | 'totals'>('expenses')
+  const [noteDraft, setNoteDraft] = useState<string | null>(null)
   const entries = state.entries.filter((e) => e.groupId === group.id)
   const transfers = groupTransfers(state.entries, group.id)
   const net = netBalances(entries)
@@ -1181,6 +1209,45 @@ function GroupView({
           Settle up
         </button>
       </div>
+
+      <section className="card notes">
+        <div className="section-head">
+          <h2>Notes</h2>
+          {noteDraft === null && (
+            <button className="btn small ghost" onClick={() => setNoteDraft(group.note ?? '')}>
+              {group.note ? 'Edit' : 'Add'}
+            </button>
+          )}
+        </div>
+        {noteDraft === null ? (
+          <p className={group.note ? 'note-text' : 'muted'}>{group.note || 'Keep the address, wifi password or plans here. Everyone in the group can see it.'}</p>
+        ) : (
+          <>
+            <textarea
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value.slice(0, 2000))}
+              rows={4}
+              placeholder="Write a note for the group"
+              aria-label="Group notes"
+              autoFocus
+            />
+            <div className="actions">
+              <button
+                className="btn"
+                onClick={() => {
+                  onSaveNote(noteDraft.trim())
+                  setNoteDraft(null)
+                }}
+              >
+                Save
+              </button>
+              <button className="btn ghost" onClick={() => setNoteDraft(null)}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+      </section>
 
       <div className="segments" role="tablist">
         {(['expenses', 'totals'] as const).map((s) => (
@@ -1295,6 +1362,8 @@ function Filters<T extends string>({ value, onChange, options }: { value: T; onC
   )
 }
 
+const DONUT = ['#2456e6', '#f0457a', '#ffb020', '#12a37f', '#8b6cf6']
+
 /** What I spent (my share of expenses) over the last six months, plus where this month's money went. */
 function Insights({ state, money }: Ctx) {
   const months = monthlyShare(state.entries, ME, today())
@@ -1308,7 +1377,17 @@ function Insights({ state, money }: Ctx) {
   for (const e of state.entries)
     if (e.kind === 'expense' && e.date.slice(0, 7) === current.month && e.splits[ME])
       byCategory.set(e.category ?? '🧾', (byCategory.get(e.category ?? '🧾') ?? 0) + e.splits[ME])
-  const top = [...byCategory].sort((a, b) => b[1] - a[1]).slice(0, 3)
+  const sorted = [...byCategory].sort((a, b) => b[1] - a[1])
+  const top = sorted.length > 5 ? [...sorted.slice(0, 4), ['➕', sorted.slice(4).reduce((a, c) => a + c[1], 0)] as [string, number]] : sorted
+  const sum = top.reduce((a, c) => a + c[1], 0)
+  let turn = 0
+  const ring = top
+    .map(([, cents], i) => {
+      const from = turn
+      turn += (cents / sum) * 100
+      return `${DONUT[i]} ${from}% ${turn}%`
+    })
+    .join(', ')
 
   return (
     <section className="card insights">
@@ -1344,12 +1423,20 @@ function Insights({ state, money }: Ctx) {
         ))}
       </div>
       {top.length > 0 && (
-        <div className="chips">
-          {top.map(([emoji, cents]) => (
-            <span key={emoji} className="chip">
-              {emoji} {categoryLabel(emoji)} <b>{money(cents)}</b>
-            </span>
-          ))}
+        <div className="donut-row">
+          <div className="donut" style={{ background: `conic-gradient(${ring})` }} role="img" aria-label="This month by category" />
+          <ul className="legend">
+            {top.map(([emoji, cents], i) => (
+              <li key={emoji}>
+                <i style={{ background: DONUT[i] }} />
+                <span>
+                  {emoji} {emoji === '➕' ? 'Other' : categoryLabel(emoji)}
+                </span>
+                <b>{money(cents)}</b>
+                <small>{Math.round((cents / sum) * 100)}%</small>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>
@@ -1459,8 +1546,30 @@ function ExpenseDetail({
             🔁 Repeats every {entry.repeat === 'weekly' ? 'week' : 'month'} · next on {fullDate(nextRepeatDate(entry.date, entry.repeat))}
           </p>
         )}
+        {entry.fx && (
+          <p className="muted">
+            Paid as {makeFormatter(entry.fx.currency)(entry.fx.amount)} · 1 {entry.fx.currency} = {entry.fx.rate}
+          </p>
+        )}
         {entry.note && <p className="notice">{entry.note}</p>}
       </div>
+
+      {entry.items?.length ? (
+        <>
+          <h3 className="list-head">Items</h3>
+          <ul className="list plain">
+            {entry.items.map((item, i) => (
+              <li key={i} className="row">
+                <span className="row-main">
+                  {item.name || 'Item'}
+                  <small>{item.who.map(nameOf).join(', ')}</small>
+                </span>
+                <b>{(entry.fx ? makeFormatter(entry.fx.currency) : money)(item.cents)}</b>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
 
       <h3 className="list-head">Split between {Object.keys(entry.splits).length}</h3>
       <ul className="list plain">

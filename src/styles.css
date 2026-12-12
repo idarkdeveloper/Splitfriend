@@ -2374,3 +2374,150 @@ a.btn {
   text-decoration: none;
   text-align: center;
 }
+
+/* ---------- Items, other currencies, group notes, category chart ---------- */
+.small-link {
+  min-height: 36px;
+  margin: 0 auto;
+  font-size: var(--text-s);
+}
+
+.items {
+  margin: var(--space-1) 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.items li {
+  padding: var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.items .add-person {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.items .add-person input:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.who .chip {
+  min-height: 32px;
+  border: 1.5px solid var(--line);
+  background: var(--input);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.who .chip.on {
+  border-color: var(--primary);
+  background: var(--tint);
+  color: var(--primary);
+}
+
+.notes textarea {
+  display: block;
+  width: 100%;
+  padding: var(--space-3);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--input);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+
+.notes textarea:focus {
+  border-color: var(--primary);
+  outline: none;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.notes p {
+  margin: var(--space-2) 0 0;
+}
+
+.note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.donut-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.donut {
+  flex: none;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  -webkit-mask: radial-gradient(circle, transparent 29px, #000 30px);
+  mask: radial-gradient(circle, transparent 29px, #000 30px);
+  animation: check-pop 0.6s var(--spring) both;
+}
+
+.legend {
+  flex: 1;
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.legend i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.legend span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legend small {
+  width: 32px;
+  color: var(--muted);
+  text-align: right;
+}
+
+.items .add-person input {
+  margin-top: 0;
+}
+
+.items .add-person input:first-child {
+  flex: 1 1 0;
+  width: auto;
+}
+
+.items .add-person input.split-input {
+  flex: 0 0 104px;
+  width: 104px;
+}

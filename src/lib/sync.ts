@@ -24,6 +24,8 @@ export interface LocalGroup {
   emoji: string
   memberIds: string[]
   direct?: boolean
+  /** Shared notes for the group. */
+  note?: string
 }
 export interface LocalData {
   people: LocalPerson[]
@@ -43,6 +45,7 @@ export interface GroupRow {
   name: string
   emoji: string
   direct: boolean
+  note?: string | null
 }
 export interface MemberRow {
   group_id: string
@@ -65,6 +68,8 @@ export interface EntryRow {
   payers?: Record<string, number> | null
   receipt?: string | null
   comments?: { id: string; by: string; text: string; at: string }[] | null
+  items?: { name: string; cents: number; who: string[] }[] | null
+  fx?: { currency: string; amount: number; rate: number } | null
 }
 export interface Rows {
   people: PersonRow[]
@@ -117,7 +122,7 @@ export function toLocal(rows: Rows, uid: string): LocalData {
   const groups = rows.groups.map((g): LocalGroup => {
     const memberIds = [...new Set(rows.members.filter((m) => m.group_id === g.id && byId.has(m.person_id)).map((m) => idOf(m.person_id)))]
     memberIds.sort((a, b) => Number(b === ME) - Number(a === ME))
-    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}) }
+    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}), ...(g.note ? { note: g.note } : {}) }
   })
 
   const entries = rows.entries.map((e): Entry => {
@@ -139,6 +144,8 @@ export function toLocal(rows: Rows, uid: string): LocalData {
     if (e.payers && Object.keys(e.payers).length) entry.payers = mapKeys(e.payers, idOf, (a, b) => a + b)
     if (e.receipt) entry.receipt = e.receipt
     if (e.comments?.length) entry.comments = e.comments.map((c) => ({ ...c, by: idOf(c.by) }))
+    if (e.items?.length) entry.items = e.items.map((i) => ({ ...i, who: [...new Set(i.who.map(idOf))] }))
+    if (e.fx) entry.fx = e.fx
     return entry
   })
 
@@ -178,7 +185,7 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
     return id
   }
 
-  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct }))
+  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct, note: g.note || null }))
 
   const members: MemberRow[] = []
   for (const g of local.groups) {
@@ -211,6 +218,8 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
       payers: e.payers ? mapKeys(e.payers, r, (a, b) => a + b) : null,
       receipt: e.receipt ?? null,
       comments: e.comments?.length ? e.comments.map((c) => ({ ...c, by: r(c.by) })) : null,
+      items: e.items?.length ? e.items.map((i) => ({ ...i, who: i.who.map(r) })) : null,
+      fx: e.fx ?? null,
     }
   })
 
@@ -279,6 +288,8 @@ export function remapLocalIds(local: LocalData): LocalData {
       paidBy: fresh(e.paidBy),
       splits: mapKeys(e.splits, fresh, (a, b) => a + b),
       ...(e.inputs ? { inputs: mapKeys(e.inputs, fresh, (a) => a) } : {}),
+      ...(e.payers ? { payers: mapKeys(e.payers, fresh, (a, b) => a + b) } : {}),
+      ...(e.items ? { items: e.items.map((i) => ({ ...i, who: i.who.map(fresh) })) } : {}),
     })),
   }
 }

@@ -45,11 +45,11 @@ async function fetchAll<T>(table: string, columns: string, order: string): Promi
 async function fetchRows(): Promise<Rows> {
   const [people, groups, members, entries] = await Promise.all([
     fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code', 'created_at'),
-    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct', 'created_at'),
+    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note', 'created_at'),
     fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
-      'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note,repeat,payers,receipt,comments',
+      'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note,repeat,payers,receipt,comments,items,fx',
       'updated_at',
     ),
   ])

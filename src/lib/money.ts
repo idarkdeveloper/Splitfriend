@@ -24,6 +24,24 @@ export interface Entry {
   /** Storage path of an attached receipt photo. */
   receipt?: string
   comments?: Comment[]
+  /** Receipt lines for an itemised split, in the currency the expense was entered in. */
+  items?: Item[]
+  /** Set when the expense was paid in another currency: the original amount and the rate used. */
+  fx?: Fx
+}
+
+export interface Item {
+  name: string
+  cents: number
+  /** Who shared this item. */
+  who: string[]
+}
+export interface Fx {
+  currency: string
+  /** Amount in that currency, in its minor units. */
+  amount: number
+  /** How much one unit of it is worth in the app's currency. */
+  rate: number
 }
 
 export type Repeat = 'weekly' | 'monthly'
@@ -84,7 +102,7 @@ export function advanceRepeats(entries: Entry[], today: string): Entry[] {
   return out
 }
 
-export type SplitType = 'equal' | 'exact' | 'percent' | 'shares' | 'adjust'
+export type SplitType = 'equal' | 'exact' | 'percent' | 'shares' | 'adjust' | 'items'
 
 export interface Transfer {
   from: string
@@ -171,6 +189,7 @@ export function computeSplit(
   if (participants.length === 0) return { ok: false, error: 'Pick at least one person to split with.' }
   const zip = (parts: number[]): Split => Object.fromEntries(participants.map((p, i) => [p, parts[i]]))
 
+  if (type === 'items') return { ok: false, error: 'Add the items.' }
   if (type === 'equal') return { ok: true, splits: zip(allocate(total, participants.map(() => 1))) }
 
   if (type === 'exact') {
@@ -200,6 +219,31 @@ export function computeSplit(
     return { ok: false, error: `Percentages add up to ${+sum.toFixed(2)}%, not 100%.` }
   if (sum <= 0) return { ok: false, error: 'Enter at least one share.' }
   return { ok: true, splits: zip(allocate(total, weights)) }
+}
+
+/**
+ * Split a bill by its items: each item is shared equally by the people who had it, and whatever the
+ * total holds beyond the items (tax, tip, delivery) is spread in proportion to what each person had.
+ */
+export function itemSplit(total: number, items: Item[]): SplitResult {
+  const priced = items.filter((i) => i.cents > 0)
+  if (priced.length === 0) return { ok: false, error: 'Add at least one item with a price.' }
+  const nobody = priced.find((i) => i.who.length === 0)
+  if (nobody) return { ok: false, error: `Pick who shared ${nobody.name || 'each item'}.` }
+  const had: Split = {}
+  for (const item of priced) allocate(item.cents, item.who.map(() => 1)).forEach((c, i) => (had[item.who[i]] = (had[item.who[i]] ?? 0) + c))
+  const sum = priced.reduce((a, i) => a + i.cents, 0)
+  if (sum > total) return { ok: false, error: 'The items add up to more than the total.' }
+  const people = Object.keys(had)
+  const extra = allocate(total - sum, people.map((p) => had[p]))
+  return { ok: true, splits: Object.fromEntries(people.map((p, i) => [p, had[p] + extra[i]])) }
+}
+
+/** The same shares, resized so they add up to `total` (used to turn a foreign-currency split into home currency). */
+export function scaleSplit(split: Split, total: number): Split {
+  const people = Object.keys(split)
+  const parts = allocate(total, people.map((p) => split[p]))
+  return Object.fromEntries(people.map((p, i) => [p, parts[i]]))
 }
 
 /** Net position per person: positive = is owed money, negative = owes money. */

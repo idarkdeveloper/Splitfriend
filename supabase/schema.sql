@@ -149,3 +149,7 @@ create policy receipts_select on storage.objects for select to authenticated
 
 create policy receipts_delete on storage.objects for delete to authenticated
   using (bucket_id = 'receipts' and owner_id = (select auth.uid())::text);
+
+-- 2.6: itemised splits, expenses paid in another currency, shared group notes
+alter table public.entries add column if not exists items jsonb, add column if not exists fx jsonb;
+alter table public.groups add column if not exists note text check (note is null or char_length(note) <= 2000);

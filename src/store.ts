@@ -88,7 +88,7 @@ export const emptyState = (currency: string, name = 'You'): AppState => ({
   entries: [],
 })
 
-export const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'PKR', 'CAD', 'AUD', 'AED']
+export const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'PKR', 'CAD', 'AUD', 'AED', 'SAR', 'QAR', 'TRY', 'CNY', 'MYR', 'THB', 'SGD', 'CHF']
 
 export const makeFormatter = (currency: string) => {
   const fmt = new Intl.NumberFormat(undefined, { style: 'currency', currency })

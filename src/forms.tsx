@@ -1,8 +1,8 @@
-import { useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
-import { computeSplit, evalAmount, parseCents, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
+import { computeSplit, evalAmount, itemSplit, parseCents, scaleSplit, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
 import { HoldButton } from './motion'
-import { CATEGORIES, GROUP_EMOJIS, ME, today, uid, type AppState, type Group } from './store'
+import { CATEGORIES, CURRENCIES, GROUP_EMOJIS, ME, makeFormatter, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
   state: AppState
@@ -85,9 +85,10 @@ async function shrinkPhoto(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode failed'))), 'image/jpeg', 0.72))
 }
 
-const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares', adjust: 'Equally + extras' }
+const SPLIT_LABELS: Record<SplitType, string> = { equal: 'Equally', exact: 'Exact amounts', percent: 'Percentages', shares: 'Shares', adjust: 'Equally + extras', items: 'By items' }
 
 export function ExpenseForm({
+  state,
   money,
   nameOf,
   group,
@@ -106,7 +107,7 @@ export function ExpenseForm({
   upload?: (photo: Blob) => Promise<string>
   onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
   const [description, setDescription] = useState(entry?.description ?? '')
-  const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : '')
+  const [amount, setAmount] = useState(entry ? ((entry.fx?.amount ?? entry.amount) / 100).toFixed(2) : '')
   const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
   const editing = entry && !copy
   const [date, setDate] = useState(editing ? entry.date : today())
@@ -117,9 +118,35 @@ export function ExpenseForm({
   const [note, setNote] = useState(entry?.note ?? '')
   const [repeat, setRepeat] = useState<Repeat | ''>(entry?.repeat ?? '')
   const [multi, setMulti] = useState(!!entry?.payers)
-  const [paid, setPaid] = useState<Record<string, string>>(() =>
-    Object.fromEntries(Object.entries(entry?.payers ?? {}).map(([id, cents]) => [id, (cents / 100).toFixed(2)])),
+  const [paid, setPaid] = useState<Record<string, string>>(() => {
+    // Shown in the currency the expense was entered in.
+    const payers = entry?.payers && entry.fx ? scaleSplit(entry.payers, entry.fx.amount) : (entry?.payers ?? {})
+    return Object.fromEntries(Object.entries(payers).map(([id, cents]) => [id, (cents / 100).toFixed(2)]))
+  })
+  const [items, setItems] = useState<{ name: string; amount: string; who: string[] }[]>(
+    () => entry?.items?.map((i) => ({ name: i.name, amount: (i.cents / 100).toFixed(2), who: i.who })) ?? [],
   )
+  const home = state.currency
+  const [fxOn, setFxOn] = useState(!!entry?.fx)
+  const [fxCur, setFxCur] = useState(entry?.fx?.currency ?? CURRENCIES.find((c) => c !== home) ?? 'USD')
+  const [rate, setRate] = useState(entry?.fx ? String(entry.fx.rate) : '')
+  const [rateTyped, setRateTyped] = useState(!!entry?.fx)
+  // Look up today's rate unless the user has typed their own.
+  useEffect(() => {
+    if (!fxOn || rateTyped) return
+    let live = true
+    setRate('')
+    fetch(`https://open.er-api.com/v6/latest/${fxCur}`)
+      .then((r) => r.json())
+      .then((d: { rates?: Record<string, number> }) => {
+        const found = d.rates?.[home]
+        if (live && found) setRate(String(+found.toPrecision(6)))
+      })
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [fxOn, fxCur, home, rateTyped])
   const [receipt, setReceipt] = useState(editing ? entry.receipt : undefined)
   const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -136,18 +163,27 @@ export function ExpenseForm({
     }
   }
 
-  const total = evalAmount(amount)
+  const byItems = splitType === 'items'
+  const pricedItems = items.map((i) => ({ name: i.name.trim(), cents: parseCents(i.amount) ?? 0, who: i.who })).filter((i) => i.cents > 0)
+  const itemsSum = pricedItems.reduce((a, i) => a + i.cents, 0)
+  // With items and no total typed, the total is simply what the items add up to.
+  const total = byItems && !amount.trim() ? itemsSum || null : evalAmount(amount)
+  const show = fxOn ? makeFormatter(fxCur) : money
+  const rateNum = Number(rate)
+  const homeTotal = fxOn && total && rateNum > 0 ? Math.round(total * rateNum) : null
   const isSum = /[+\-−×÷*/]/.test(amount)
   const participants = group.memberIds.filter((id) => included.includes(id))
-  const preview = total && total > 0 ? computeSplit(splitType, total, participants, inputs) : null
+  const split = (sum: number) => (byItems ? itemSplit(sum, pricedItems) : computeSplit(splitType, sum, participants, inputs))
+  const preview = total && total > 0 ? split(total) : null
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
     if (saving) return
     if (!description.trim()) return setError('Add a description.')
     if (!total || total <= 0) return setError('Enter an amount greater than zero.')
-    const result = computeSplit(splitType, total, participants, inputs)
+    const result = split(total)
     if (!result.ok) return setError(result.error)
+    if (fxOn && !homeTotal) return setError('Enter the exchange rate.')
 
     // Several payers: every amount must be valid and together they must cover the bill exactly.
     let payers: Record<string, number> | undefined
@@ -162,7 +198,7 @@ export function ExpenseForm({
         if (cents > 0) amounts.push([id, cents])
       }
       const sum = amounts.reduce((a, [, c]) => a + c, 0)
-      if (sum !== total) return setError(`The amounts paid add up to ${money(sum)}, but the expense is ${money(total)}.`)
+      if (sum !== total) return setError(`The amounts paid add up to ${show(sum)}, but the expense is ${show(total)}.`)
       mainPayer = [...amounts].sort((a, b) => b[1] - a[1])[0][0]
       if (amounts.length > 1) payers = Object.fromEntries(amounts)
     }
@@ -183,15 +219,17 @@ export function ExpenseForm({
       groupId: group.id,
       kind: 'expense',
       description: description.trim(),
-      amount: total,
+      amount: homeTotal ?? total,
       paidBy: mainPayer,
-      splits: result.splits,
+      splits: homeTotal ? scaleSplit(result.splits, homeTotal) : result.splits,
       date,
       category,
       splitType,
-      inputs,
+      inputs: byItems ? {} : inputs,
       note: note.trim() || undefined,
-      ...(payers ? { payers } : {}),
+      ...(payers ? { payers: homeTotal ? scaleSplit(payers, homeTotal) : payers } : {}),
+      ...(byItems ? { items: pricedItems } : {}),
+      ...(homeTotal ? { fx: { currency: fxCur, amount: total, rate: rateNum } } : {}),
       ...(repeat ? { repeat } : {}),
       ...(receiptPath ? { receipt: receiptPath } : {}),
       ...(editing && entry.comments ? { comments: entry.comments } : {}),
@@ -221,8 +259,13 @@ export function ExpenseForm({
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
         </label>
         <label className={`field amount-field${total && total > 0 ? ' ok' : amount.trim() && !/[+−×÷]\s*$/.test(amount) ? ' bad' : ''}`}>
-          Amount
-          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" />
+          Amount{fxOn ? ` in ${fxCur}` : ''}
+          <input
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            inputMode="decimal"
+            placeholder={byItems && itemsSum ? (itemsSum / 100).toFixed(2) : '0.00'}
+          />
         </label>
         <div className="calc" aria-label="Calculator">
           {['+', '−', '×', '÷'].map((op) => (
@@ -230,8 +273,46 @@ export function ExpenseForm({
               {op}
             </button>
           ))}
-          {isSum && <span className={total === null ? 'calc-total neg' : 'calc-total'}>{total === null ? 'Finish the sum' : `= ${money(total)}`}</span>}
+          {isSum && <span className={total === null ? 'calc-total neg' : 'calc-total'}>{total === null ? 'Finish the sum' : `= ${show(total)}`}</span>}
         </div>
+        <button type="button" className="link small-link" onClick={() => setFxOn((v) => !v)}>
+          {fxOn ? `Paid in ${home} after all` : 'Paid in another currency?'}
+        </button>
+        {fxOn && (
+          <>
+            <div className="grid2">
+              <label className="field">
+                Currency
+                <select
+                  value={fxCur}
+                  onChange={(e) => {
+                    setFxCur(e.target.value)
+                    setRateTyped(false)
+                  }}
+                >
+                  {CURRENCIES.filter((c) => c !== home).map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                1 {fxCur} in {home}
+                <input
+                  value={rate}
+                  inputMode="decimal"
+                  placeholder="Exchange rate"
+                  onChange={(e) => {
+                    setRate(e.target.value)
+                    setRateTyped(true)
+                  }}
+                />
+              </label>
+            </div>
+            <p className="muted hint">
+              {homeTotal ? `Saved as ${money(homeTotal)}. Amounts below are in ${fxCur}.` : `Enter the amount and rate to see it in ${home}.`}
+            </p>
+          </>
+        )}
         <div className="grid2">
           <label className="field">
             Paid by
@@ -252,7 +333,13 @@ export function ExpenseForm({
           </label>
           <label className="field">
             Split
-            <select value={splitType} onChange={(e) => setSplitType(e.target.value as SplitType)}>
+            <select
+              value={splitType}
+              onChange={(e) => {
+                setSplitType(e.target.value as SplitType)
+                if (e.target.value === 'items' && items.length === 0) setItems([{ name: '', amount: '', who: group.memberIds }])
+              }}
+            >
               {(Object.keys(SPLIT_LABELS) as SplitType[]).map((t) => (
                 <option key={t} value={t}>
                   {SPLIT_LABELS[t]}
@@ -284,7 +371,66 @@ export function ExpenseForm({
           </>
         )}
 
-        <ul className="list plain split-list">
+        {byItems && (
+          <>
+            <p className="field-label">Items</p>
+            <ul className="items">
+              {items.map((item, i) => {
+                const change = (patch: Partial<typeof item>) => setItems((all) => all.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+                return (
+                  <li key={i}>
+                    <span className="add-person">
+                      <input value={item.name} onChange={(e) => change({ name: e.target.value })} placeholder="Item" aria-label={`Item ${i + 1} name`} />
+                      <input
+                        className="split-input"
+                        value={item.amount}
+                        onChange={(e) => change({ amount: e.target.value })}
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        aria-label={`Item ${i + 1} price`}
+                      />
+                      <button type="button" className="icon-btn dark" aria-label={`Remove item ${i + 1}`} onClick={() => setItems((all) => all.filter((_, j) => j !== i))}>
+                        <IconClose />
+                      </button>
+                    </span>
+                    <span className="who">
+                      {group.memberIds.map((id) => {
+                        const on = item.who.includes(id)
+                        return (
+                          <button
+                            type="button"
+                            key={id}
+                            className={on ? 'chip on' : 'chip'}
+                            aria-pressed={on}
+                            onClick={() => change({ who: on ? item.who.filter((x) => x !== id) : [...item.who, id] })}
+                          >
+                            {nameOf(id)}
+                          </button>
+                        )
+                      })}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+            <button type="button" className="btn small ghost" onClick={() => setItems((all) => [...all, { name: '', amount: '', who: group.memberIds }])}>
+              + Add item
+            </button>
+            {!!total && total > itemsSum && itemsSum > 0 && (
+              <p className="muted hint">{show(total - itemsSum)} of tax, tip or other costs is shared in proportion to what each person had.</p>
+            )}
+            <ul className="list plain split-list">
+              {group.memberIds.map((id) => (
+                <li key={id} className="row">
+                  <span className="check">{nameOf(id)}</span>
+                  <span className="muted share">{preview?.ok ? show(preview.splits[id] ?? 0) : '—'}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        <ul className="list plain split-list" hidden={byItems}>
           {group.memberIds.map((id) => {
             const on = included.includes(id)
             return (
@@ -307,7 +453,7 @@ export function ExpenseForm({
                     onChange={(e) => setInputs((cur) => ({ ...cur, [id]: e.target.value }))}
                   />
                 )}
-                <span className="muted share">{on && preview?.ok ? money(preview.splits[id]) : on ? '—' : ''}</span>
+                <span className="muted share">{on && preview?.ok ? show(preview.splits[id] ?? 0) : on ? '—' : ''}</span>
               </li>
             )
           })}
