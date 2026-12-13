@@ -190,7 +190,7 @@ export default function App() {
         : { ...s, people: s.people.map((p) => (p.id === inviteAfterSync && !p.inviteCode ? { ...p, inviteCode: code } : p)) },
     )
     setInviteAfterSync(null)
-    setToast({ text: groupId ? 'Sync is on. Tap Invite again to share the code.' : 'Sync is on. Tap Share code to send the invite.' })
+    setToast({ text: groupId ? 'Sync is on. Tap Share code to send the group invite.' : 'Sync is on. Tap Share code to send the invite.' })
   }, [inviteAfterSync, cloud.signedIn, cloud.loading, setState])
 
   // Placeholder rows cover the first load from the account, then cross-fade into the real lists.
