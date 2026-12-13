@@ -1,11 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
-import { advanceRepeats, balancesWith, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
+import { advanceRepeats, balancesWith, csvCell, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
 import { receiptUrl, uploadReceipt, useCloud, type Cloud } from './cloud'
 import { newInviteCode } from './lib/sync'
-import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus } from './icons'
+import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus, IconSearch } from './icons'
 import { exportFile, isNative, shareText } from './platform'
 import { HoldButton, Skeleton, SwipeRow, burst, buzz, reducedMotion, revealTheme, transition, useElastic, useHidingBar } from './motion'
 import logoUrl from './assets/logo.png'
@@ -32,7 +32,9 @@ type Screen = { name: 'tabs' } | { name: 'group'; id: string } | { name: 'friend
 type Modal =
   | { type: 'expense'; group: Group; entry?: Entry; copy?: boolean }
   | { type: 'detail'; group: Group; entry: Entry }
-  | { type: 'settle'; group: Group; transfer?: Transfer }
+  | { type: 'settle'; group: Group; transfer?: Transfer; entry?: Entry }
+  | { type: 'search' }
+  | { type: 'report' }
   | { type: 'payment'; entry: Entry }
   | { type: 'group'; group?: Group }
   | { type: 'pick' }
@@ -51,6 +53,9 @@ const daysAgo = (n: number) => {
   const d = new Date(Date.now() - n * 86_400_000)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+/** Groups that show exact pair-by-pair debts instead of the fewest payments. */
+const exactGroups = (s: AppState) => new Set(s.groups.filter((g) => g.simplify === false).map((g) => g.id))
 
 const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 
@@ -214,7 +219,7 @@ export default function App() {
       setModal(null)
     })
     buzz(12)
-    notify(entry.kind === 'payment' ? 'Payment recorded' : isNew ? 'Expense added' : 'Expense updated')
+    notify(entry.kind === 'payment' ? (isNew ? 'Payment recorded' : 'Payment updated') : isNew ? 'Expense added' : 'Expense updated')
   }
   const deleteEntry = (entry: Entry) => {
     removeEntries([entry.id])
@@ -276,6 +281,11 @@ export default function App() {
           </button>
         )}
         <h1>{title}</h1>
+        {onTabs && (
+          <button className="icon-btn" onClick={() => setModal({ type: 'search' })} aria-label="Search">
+            <IconSearch />
+          </button>
+        )}
         {openGroup && (
           <button className="icon-btn" onClick={() => setModal({ type: 'group', group: openGroup })} aria-label="Edit group">
             <IconEdit />
@@ -315,6 +325,9 @@ export default function App() {
             onOpenEntry={openEntry}
             onSettle={(transfer) => setModal({ type: 'settle', group: openGroup, transfer })}
             onShare={share}
+            onSimplify={(on) =>
+              setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, simplify: on ? undefined : false } : g)) }))
+            }
             onSaveNote={(note) =>
               setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, note: note || undefined } : g)) }))
             }
@@ -396,6 +409,7 @@ export default function App() {
           <Activity
             {...ctx}
             onOpen={openEntry}
+            onReport={() => setModal({ type: 'report' })}
           />
         ) : (
           <Account state={state} setState={setState} notify={notify} cloud={cloud} money={money} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
@@ -472,6 +486,7 @@ export default function App() {
             }))
           }
           onDelete={() => deleteEntry(modal.entry)}
+          onShare={share}
           onClose={() => setModal(null)}
         />
       )}
@@ -492,6 +507,7 @@ export default function App() {
           {...ctx}
           group={modal.group}
           transfer={modal.transfer}
+          entry={modal.entry}
           onSave={(e) => saveEntry(e, modal.group)}
           onClose={() => setModal(null)}
         />
@@ -569,6 +585,32 @@ export default function App() {
           onClose={() => setModal(null)}
         />
       )}
+      {modal?.type === 'search' && (
+        <Search
+          {...ctx}
+          onClose={() => setModal(null)}
+          onFriend={(id) => {
+            setModal(null)
+            openScreen({ name: 'friend', id })
+          }}
+          onGroup={(id) => {
+            setModal(null)
+            openScreen({ name: 'group', id })
+          }}
+          onEntry={openEntry}
+        />
+      )}
+      {modal?.type === 'report' && (
+        <Report
+          {...ctx}
+          onClose={() => setModal(null)}
+          onExport={async (name, csv) => {
+            const result = await exportFile(name, csv, 'text/csv')
+            if (result === 'saved') notify('CSV downloaded')
+            if (result === 'copied') notify('Copied to clipboard')
+          }}
+        />
+      )}
       {modal?.type === 'pin' && (
         <PinSetup
           onSave={(pin) => {
@@ -588,11 +630,19 @@ export default function App() {
             </p>
             <p className="detail-amount">{money(modal.entry.amount)}</p>
             <p className="muted">{dateOf(modal.entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+            {modal.entry.note && <p className="notice">{modal.entry.note}</p>}
           </div>
           <div className="actions">
-            <HoldButton className="btn danger wide" onConfirm={() => deleteEntry(modal.entry)}>
-              Hold to delete
-            </HoldButton>
+            <button
+              className="btn"
+              onClick={() => {
+                const group = state.groups.find((g) => g.id === modal.entry.groupId)
+                if (group) setModal({ type: 'settle', group, entry: modal.entry })
+              }}
+            >
+              Edit
+            </button>
+            <HoldButton onConfirm={() => deleteEntry(modal.entry)}>Hold to delete</HoldButton>
           </div>
         </Sheet>
       )}
@@ -665,6 +715,7 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
     state.entries,
     state.groups.map((g) => g.id),
     ME,
+    exactGroups(state),
   )
   const friends = state.people
     .filter((p) => p.id !== ME)
@@ -794,7 +845,7 @@ function FriendView({
 }) {
   const shared = state.groups.filter((g) => g.memberIds.includes(personId))
   const rows = shared.map((group) => {
-    const transfer = groupTransfers(state.entries, group.id).find(
+    const transfer = groupTransfers(state.entries, group.id, group.simplify !== false).find(
       (t) => (t.from === ME && t.to === personId) || (t.from === personId && t.to === ME),
     )
     return { group, transfer, cents: transfer ? (transfer.to === ME ? transfer.amount : -transfer.amount) : 0 }
@@ -885,12 +936,12 @@ function FriendView({
 
 function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string) => void; onNew: () => void }) {
   const all = state.groups.filter((g) => !g.direct)
-  const isSettled = (g: Group) => state.entries.some((e) => e.groupId === g.id) && groupTransfers(state.entries, g.id).length === 0
+  const isSettled = (g: Group) => state.entries.some((e) => e.groupId === g.id) && groupTransfers(state.entries, g.id, g.simplify !== false).length === 0
   const groups = all.filter((g) => !isSettled(g))
   const settled = all.filter(isSettled)
   const [showSettled, setShowSettled] = useState(false)
   const row = (g: Group) => {
-    const net = Object.values(balancesWith(state.entries, [g.id], ME)).reduce((a, b) => a + b, 0)
+    const net = Object.values(balancesWith(state.entries, [g.id], ME, exactGroups(state))).reduce((a, b) => a + b, 0)
     return (
       <li key={g.id}>
         <button className="row row-btn" onClick={() => onOpen(g.id)}>
@@ -1134,9 +1185,11 @@ function GroupView({
   onSettle,
   onShare,
   onSaveNote,
+  onSimplify,
   onExport,
 }: ViewCtx & {
   group: Group
+  onSimplify: (on: boolean) => void
   onSaveNote: (note: string) => void
   onAddExpense: () => void
   onOpenEntry: (e: Entry) => void
@@ -1147,7 +1200,7 @@ function GroupView({
   const [section, setSection] = useState<'expenses' | 'totals'>('expenses')
   const [noteDraft, setNoteDraft] = useState<string | null>(null)
   const entries = state.entries.filter((e) => e.groupId === group.id)
-  const transfers = groupTransfers(state.entries, group.id)
+  const transfers = groupTransfers(state.entries, group.id, group.simplify !== false)
   const net = netBalances(entries)
 
   const summary = () =>
@@ -1187,6 +1240,15 @@ function GroupView({
               </li>
             ))}
           </ul>
+        )}
+        {group.memberIds.length > 2 && (
+          <label className="switch">
+            <input type="checkbox" checked={group.simplify !== false} onChange={(e) => onSimplify(e.target.checked)} />
+            <span className="row-main">
+              Simplify debts
+              <small>{group.simplify !== false ? 'Fewest payments to settle everyone' : 'Exact debts between each pair of people'}</small>
+            </span>
+          </label>
         )}
         <div className="chips">
           {group.memberIds.map((id) => (
@@ -1443,7 +1505,7 @@ function Insights({ state, money }: Ctx) {
   )
 }
 
-function Activity({ state, money, nameOf, groupLabel, onOpen }: ViewCtx & { onOpen: (e: Entry) => void }) {
+function Activity({ state, money, nameOf, groupLabel, onOpen, onReport }: ViewCtx & { onOpen: (e: Entry) => void; onReport: () => void }) {
   const [kind, setKind] = useState<'all' | 'expense' | 'payment'>('all')
   const label = (e: Entry) => {
     const g = state.groups.find((x) => x.id === e.groupId)
@@ -1457,6 +1519,9 @@ function Activity({ state, money, nameOf, groupLabel, onOpen }: ViewCtx & { onOp
       ) : (
         <>
           <Insights state={state} money={money} nameOf={nameOf} />
+          <button className="btn ghost wide" onClick={onReport}>
+            Spending report
+          </button>
           <h2>Recent activity</h2>
           <Filters
             value={kind}
@@ -1510,11 +1575,13 @@ function ExpenseDetail({
   onCopy,
   onComment,
   onDelete,
+  onShare,
   onClose,
 }: ViewCtx & {
   entry: Entry
   group: Group
   signedIn: boolean
+  onShare: (title: string, text: string) => void
   onEdit: (e: Entry) => void
   onCopy: (e: Entry) => void
   onComment: (text: string) => void
@@ -1621,7 +1688,27 @@ function ExpenseDetail({
         <button className="btn ghost" onClick={() => onCopy(entry)}>
           Duplicate
         </button>
-        <HoldButton onConfirm={onDelete}>Hold to delete</HoldButton>
+        <button
+          className="btn ghost"
+          onClick={() =>
+            onShare(
+              entry.description,
+              [
+                `${entry.description}: ${money(entry.amount)}`,
+                `${payerIds.map(nameOf).join(' and ')} paid on ${fullDate(entry.date)} (${groupLabel(group)})`,
+                ...Object.entries(entry.splits).map(([id, cents]) => `${nameOf(id)}: ${money(cents)}`),
+                'Tracked with Splitfriend',
+              ].join('\n'),
+            )
+          }
+        >
+          Share
+        </button>
+      </div>
+      <div className="actions">
+        <HoldButton className="btn danger wide" onConfirm={onDelete}>
+          Hold to delete
+        </HoldButton>
       </div>
     </Sheet>
   )
@@ -2301,5 +2388,203 @@ function Lock({ hash, onOpen, onReset, signedIn }: { hash: string; onOpen: () =>
         </button>
       )}
     </div>
+  )
+}
+
+/** Find a friend, a group or an expense from anywhere in the app. */
+function Search({
+  state,
+  money,
+  nameOf,
+  groupLabel,
+  onClose,
+  onFriend,
+  onGroup,
+  onEntry,
+}: ViewCtx & { onClose: () => void; onFriend: (id: string) => void; onGroup: (id: string) => void; onEntry: (e: Entry) => void }) {
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+  const friends = q ? state.people.filter((p) => p.id !== ME && p.name.toLowerCase().includes(q)) : []
+  const groups = q ? state.groups.filter((g) => !g.direct && g.name.toLowerCase().includes(q)) : []
+  const entries = q
+    ? [...state.entries]
+        .filter((e) => [e.description, e.note ?? '', categoryLabel(e.category), ...(e.items ?? []).map((i) => i.name)].join(' ').toLowerCase().includes(q))
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 25)
+    : []
+  const nothing = q && friends.length + groups.length + entries.length === 0
+  return (
+    <Sheet title="Search" onClose={onClose}>
+      <input className="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Friends, groups, expenses" aria-label="Search everything" autoFocus />
+      {!q && <p className="muted hint center">Type a name, a place or what you bought.</p>}
+      {nothing && <Empty text={`Nothing matches “${query}”.`} />}
+      {friends.length > 0 && (
+        <>
+          <h3 className="list-head">Friends</h3>
+          <ul className="list plain">
+            {friends.map((p) => (
+              <li key={p.id}>
+                <button className="row row-btn" onClick={() => onFriend(p.id)}>
+                  <Avatar name={p.name} />
+                  <span className="row-main">{p.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {groups.length > 0 && (
+        <>
+          <h3 className="list-head">Groups</h3>
+          <ul className="list plain">
+            {groups.map((g) => (
+              <li key={g.id}>
+                <button className="row row-btn" onClick={() => onGroup(g.id)}>
+                  <span className="group-emoji">{g.emoji}</span>
+                  <span className="row-main">
+                    {g.name}
+                    <small>{g.memberIds.length} members</small>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {entries.length > 0 && (
+        <>
+          <h3 className="list-head">Expenses and payments</h3>
+          <ul className="list plain">
+            {entries.map((e) => {
+              const group = state.groups.find((g) => g.id === e.groupId)
+              return (
+                <li key={e.id}>
+                  <button className="row row-btn" onClick={() => onEntry(e)}>
+                    <span className="group-emoji">{e.kind === 'payment' ? '💸' : (e.category ?? '🧾')}</span>
+                    <span className="row-main">
+                      {e.kind === 'payment' ? `${nameOf(e.paidBy)} paid ${nameOf(Object.keys(e.splits)[0])}` : e.description}
+                      <small>
+                        {shortDate(e.date)}
+                        {group ? ` · ${groupLabel(group)}` : ''}
+                      </small>
+                    </span>
+                    <b>{money(e.amount)}</b>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </Sheet>
+  )
+}
+
+type Range = 'month' | 'last' | 'year' | 'all'
+
+/** My spending over a chosen period: totals, where it went and with whom, plus a spreadsheet export. */
+function Report({ state, money, nameOf, groupLabel, onClose, onExport }: ViewCtx & { onClose: () => void; onExport: (name: string, csv: string) => void }) {
+  const [range, setRange] = useState<Range>('month')
+  const now = today()
+  const lastMonth = (() => {
+    const d = dateOf(`${now.slice(0, 7)}-01`)
+    d.setMonth(d.getMonth() - 1)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  })()
+  const inRange = (date: string) =>
+    range === 'all' ? true : range === 'year' ? date.slice(0, 4) === now.slice(0, 4) : date.slice(0, 7) === (range === 'month' ? now.slice(0, 7) : lastMonth)
+  const mine = state.entries
+    .filter((e) => e.kind === 'expense' && inRange(e.date) && ((e.splits[ME] ?? 0) > 0 || (paidShares(e)[ME] ?? 0) > 0))
+    .sort((a, b) => b.date.localeCompare(a.date))
+  const share = mine.reduce((s, e) => s + (e.splits[ME] ?? 0), 0)
+  const paid = mine.reduce((s, e) => s + (paidShares(e)[ME] ?? 0), 0)
+  const tally = (key: (e: Entry) => string) => {
+    const map = new Map<string, number>()
+    for (const e of mine) if (e.splits[ME]) map.set(key(e), (map.get(key(e)) ?? 0) + e.splits[ME])
+    return [...map].sort((a, b) => b[1] - a[1])
+  }
+  const byCategory = tally((e) => e.category ?? '🧾')
+  const byGroup = tally((e) => e.groupId)
+  const labelOfGroup = (id: string) => {
+    const g = state.groups.find((x) => x.id === id)
+    return g ? `${g.emoji} ${groupLabel(g)}` : 'Deleted group'
+  }
+  const csv = () =>
+    [
+      ['Date', 'Description', 'Group', 'Category', 'Total', 'Paid by', 'I paid', 'My share'],
+      ...mine.map((e) => [
+        e.date,
+        e.description,
+        labelOfGroup(e.groupId).replace(/^\S+\s/, ''),
+        categoryLabel(e.category),
+        (e.amount / 100).toFixed(2),
+        Object.keys(paidShares(e)).map(nameOf).join(' + '),
+        ((paidShares(e)[ME] ?? 0) / 100).toFixed(2),
+        ((e.splits[ME] ?? 0) / 100).toFixed(2),
+      ]),
+    ]
+      .map((r) => r.map(csvCell).join(','))
+      .join('\n')
+
+  return (
+    <Sheet title="Spending report" onClose={onClose}>
+      <Filters
+        value={range}
+        onChange={setRange}
+        options={[
+          ['month', 'This month'],
+          ['last', 'Last month'],
+          ['year', 'This year'],
+          ['all', 'All time'],
+        ]}
+      />
+      {mine.length === 0 ? (
+        <Empty text="No expenses in this period." />
+      ) : (
+        <>
+          <section className="stats report-stats">
+            <div>
+              <span>Your share</span>
+              <b>{money(share)}</b>
+            </div>
+            <div>
+              <span>You paid</span>
+              <b>{money(paid)}</b>
+            </div>
+            <div>
+              <span>Expenses</span>
+              <b>{mine.length}</b>
+            </div>
+          </section>
+          <h3 className="list-head">By category</h3>
+          {byCategory.map(([emoji, cents]) => (
+            <div key={emoji} className="bar-row">
+              <span>
+                {emoji} {categoryLabel(emoji)}
+              </span>
+              <b>{money(cents)}</b>
+              <div className="bar">
+                <i style={{ width: `${(cents / byCategory[0][1]) * 100}%` }} />
+              </div>
+            </div>
+          ))}
+          <h3 className="list-head">By group or friend</h3>
+          {byGroup.map(([id, cents]) => (
+            <div key={id} className="bar-row">
+              <span>{labelOfGroup(id)}</span>
+              <b>{money(cents)}</b>
+              <div className="bar">
+                <i style={{ width: `${(cents / byGroup[0][1]) * 100}%` }} />
+              </div>
+            </div>
+          ))}
+          <div className="actions">
+            <button className="btn ghost" onClick={() => onExport(`splitfriend-report-${range}-${now}.csv`, csv())}>
+              Export as spreadsheet (CSV)
+            </button>
+          </div>
+        </>
+      )}
+    </Sheet>
   )
 }

@@ -518,16 +518,32 @@ export function ExpenseForm({
   )
 }
 
+const PAY_METHODS = ['Cash', 'Bank transfer', 'Easypaisa', 'JazzCash', 'Card', 'Other']
+
 export function SettleForm({
   nameOf,
   group,
   transfer,
+  entry,
   onSave,
   onClose,
-}: Ctx & { group: Group; transfer?: Transfer; onSave: (e: Entry) => void; onClose: () => void }) {
-  const [from, setFrom] = useState(transfer?.from ?? ME)
-  const [to, setTo] = useState(transfer?.to ?? group.memberIds.find((id) => id !== ME) ?? ME)
-  const [amount, setAmount] = useState(transfer ? (transfer.amount / 100).toFixed(2) : '')
+}: Ctx & {
+  group: Group
+  transfer?: Transfer
+  /** An existing payment to change. */
+  entry?: Entry
+  onSave: (e: Entry) => void
+  onClose: () => void
+}) {
+  const [from, setFrom] = useState(entry?.paidBy ?? transfer?.from ?? ME)
+  const [to, setTo] = useState((entry && Object.keys(entry.splits)[0]) ?? transfer?.to ?? group.memberIds.find((id) => id !== ME) ?? ME)
+  const [amount, setAmount] = useState(entry ? (entry.amount / 100).toFixed(2) : transfer ? (transfer.amount / 100).toFixed(2) : '')
+  // The method and any free text share the note, written as "Method · text".
+  const [first, ...rest] = (entry?.note ?? '').split(' · ')
+  const known = PAY_METHODS.includes(first)
+  const [method, setMethod] = useState(known ? first : '')
+  const [note, setNote] = useState(known ? rest.join(' · ') : (entry?.note ?? ''))
+  const [date, setDate] = useState(entry?.date ?? today())
   const [error, setError] = useState('')
 
   const submit = (ev: FormEvent) => {
@@ -535,15 +551,17 @@ export function SettleForm({
     const cents = parseCents(amount)
     if (from === to) return setError('Pick two different people.')
     if (!cents || cents <= 0) return setError('Enter an amount greater than zero.')
+    const text = [method, note.trim()].filter(Boolean).join(' · ')
     onSave({
-      id: uid(),
+      id: entry?.id ?? uid(),
       groupId: group.id,
       kind: 'payment',
       description: 'Payment',
       amount: cents,
       paidBy: from,
       splits: { [to]: cents },
-      date: today(),
+      date,
+      ...(text ? { note: text } : {}),
     })
   }
   const options = group.memberIds.map((id) => (
@@ -553,7 +571,7 @@ export function SettleForm({
   ))
 
   return (
-    <Sheet title="Settle up" onClose={onClose}>
+    <Sheet title={entry ? 'Edit payment' : 'Settle up'} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="grid2">
           <label className="field">
@@ -573,10 +591,29 @@ export function SettleForm({
           Amount
           <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus />
         </label>
+        <div className="grid2">
+          <label className="field">
+            Paid with
+            <select value={method} onChange={(e) => setMethod(e.target.value)}>
+              <option value="">Not specified</option>
+              {PAY_METHODS.map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            Date
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value || today())} />
+          </label>
+        </div>
+        <label className="field">
+          Note (optional)
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reference number, what it was for…" maxLength={200} />
+        </label>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
           <button className="btn" type="submit">
-            Record payment
+            {entry ? 'Save payment' : 'Record payment'}
           </button>
         </div>
       </form>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { advanceRepeats, allocate, balancesWith, computeSplit, evalAmount, itemSplit, scaleSplit, monthlyShare, netBalances, nextRepeatDate, parseCents, repeatId, simplifyDebts, toCsv, type Entry } from './money'
+import { advanceRepeats, allocate, balancesWith, computeSplit, evalAmount, groupTransfers, itemSplit, scaleSplit, monthlyShare, netBalances, nextRepeatDate, parseCents, repeatId, simplifyDebts, toCsv, type Entry } from './money'
 
 const entry = (e: Partial<Entry> & Pick<Entry, 'amount' | 'paidBy' | 'splits'>): Entry => ({
   id: Math.random().toString(36),
@@ -32,6 +32,28 @@ describe('allocate', () => {
   it('respects weights', () => {
     expect(allocate(1000, [50, 30, 20])).toEqual([500, 300, 200])
     expect(allocate(999, [2, 1])).toEqual([666, 333])
+  })
+})
+
+describe('pairwise debts', () => {
+  const e = (id: string, paidBy: string, amount: number, splits: Record<string, number>): Entry => ({ id, groupId: 'g', kind: 'expense', description: id, amount, paidBy, splits, date: '2026-01-01' })
+  it('keeps each debt between the two people it belongs to', () => {
+    // a paid 300 for all three; b paid 300 for b and c
+    const entries = [e('1', 'a', 300, { a: 100, b: 100, c: 100 }), e('2', 'b', 300, { b: 150, c: 150 })]
+    expect(groupTransfers(entries, 'g', false)).toEqual([
+      { from: 'c', to: 'b', amount: 150 },
+      { from: 'b', to: 'a', amount: 100 },
+      { from: 'c', to: 'a', amount: 100 },
+    ])
+    // simplified: b is +50, a is +200, c is -250
+    expect(groupTransfers(entries, 'g')).toEqual([
+      { from: 'c', to: 'a', amount: 200 },
+      { from: 'c', to: 'b', amount: 50 },
+    ])
+  })
+  it('lets a payment cancel a debt', () => {
+    const entries: Entry[] = [e('1', 'a', 200, { a: 100, b: 100 }), { ...e('2', 'b', 100, { a: 100 }), kind: 'payment' }]
+    expect(groupTransfers(entries, 'g', false)).toEqual([])
   })
 })
 

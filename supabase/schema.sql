@@ -153,3 +153,6 @@ create policy receipts_delete on storage.objects for delete to authenticated
 -- 2.6: itemised splits, expenses paid in another currency, shared group notes
 alter table public.entries add column if not exists items jsonb, add column if not exists fx jsonb;
 alter table public.groups add column if not exists note text check (note is null or char_length(note) <= 2000);
+
+-- 2.7: per-group choice between simplified and exact debts (null means simplified)
+alter table public.groups add column if not exists simplify boolean;

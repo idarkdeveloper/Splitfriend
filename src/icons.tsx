@@ -78,3 +78,10 @@ export const IconCheck = () => (
     <path className="draw" pathLength={1} d="M5 12.5l4.5 4.5L19 7.5" />
   </Icon>
 )
+
+export const IconSearch = () => (
+  <Icon size={20}>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4.5 4.5" />
+  </Icon>
+)

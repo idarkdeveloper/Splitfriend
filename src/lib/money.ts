@@ -280,16 +280,44 @@ export function simplifyDebts(net: Record<string, number>): Transfer[] {
   return transfers
 }
 
-/** Suggested settlements for one group. */
-export function groupTransfers(entries: Entry[], groupId: string): Transfer[] {
-  return simplifyDebts(netBalances(entries.filter((e) => e.groupId === groupId)))
+/**
+ * Who owes whom exactly, pair by pair, without rerouting debts through other people:
+ * each person owes the payers of an expense their share of it, and opposite debts cancel.
+ */
+export function pairwiseDebts(entries: Entry[]): Transfer[] {
+  const owed = new Map<string, number>()
+  for (const e of entries) {
+    const paid = paidShares(e)
+    const payers = Object.keys(paid)
+    for (const [person, share] of Object.entries(e.splits)) {
+      allocate(share, payers.map((q) => paid[q])).forEach((part, i) => {
+        if (payers[i] === person || part === 0) return
+        // Keep one signed number per pair: positive means the first id owes the second.
+        const [a, b] = [person, payers[i]].sort()
+        owed.set(`${a}|${b}`, (owed.get(`${a}|${b}`) ?? 0) + (a === person ? part : -part))
+      })
+    }
+  }
+  return [...owed]
+    .filter(([, v]) => v !== 0)
+    .map(([key, v]): Transfer => {
+      const [a, b] = key.split('|')
+      return v > 0 ? { from: a, to: b, amount: v } : { from: b, to: a, amount: -v }
+    })
+    .sort((x, y) => y.amount - x.amount || x.from.localeCompare(y.from))
+}
+
+/** Suggested settlements for one group: the fewest payments, or the exact pair-by-pair debts when `simplify` is off. */
+export function groupTransfers(entries: Entry[], groupId: string, simplify = true): Transfer[] {
+  const own = entries.filter((e) => e.groupId === groupId)
+  return simplify ? simplifyDebts(netBalances(own)) : pairwiseDebts(own)
 }
 
 /** What each other person owes `me` (positive) or is owed by `me` (negative), across all groups. */
-export function balancesWith(entries: Entry[], groupIds: string[], me: string): Record<string, number> {
+export function balancesWith(entries: Entry[], groupIds: string[], me: string, exact?: ReadonlySet<string>): Record<string, number> {
   const out: Record<string, number> = {}
   for (const g of groupIds) {
-    for (const t of groupTransfers(entries, g)) {
+    for (const t of groupTransfers(entries, g, !exact?.has(g))) {
       if (t.to === me) out[t.from] = (out[t.from] ?? 0) + t.amount
       else if (t.from === me) out[t.to] = (out[t.to] ?? 0) - t.amount
     }
@@ -297,7 +325,7 @@ export function balancesWith(entries: Entry[], groupIds: string[], me: string): 
   return out
 }
 
-const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+export const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
 
 /** Spreadsheet export of a group's ledger: one row per entry, one share column per member. */
 export function toCsv(entries: Entry[], memberIds: string[], nameOf: (id: string) => string): string {

@@ -87,7 +87,7 @@ describe('toRows', () => {
     const d = diffRows(r, toRows(local, r, A))
     expect(d.people.insert.map((p) => p.name)).toEqual(['Lena'])
     expect(d.people.remove).toEqual([])
-    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null }])
+    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null, simplify: null }])
     expect(d.members.insert).toEqual([{ group_id: trip, person_id: '80000000-0000-4000-8000-000000000008' }])
     expect(d.members.remove).toEqual([{ group_id: trip, person_id: omar }])
     expect(d.entries.remove).toHaveLength(1)
