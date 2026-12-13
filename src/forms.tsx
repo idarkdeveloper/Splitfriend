@@ -313,6 +313,38 @@ export function ExpenseForm({
             </p>
           </>
         )}
+        {group.memberIds.length === 2 && !byItems && (
+          <div className="quick" role="group" aria-label="Quick split">
+            {(() => {
+              const other = group.memberIds.find((id) => id !== ME) ?? ME
+              const options: [string, string, string[]][] = [
+                ['You paid, split equally', ME, [ME, other]],
+                [`${nameOf(other)} owes you all of it`, ME, [other]],
+                [`${nameOf(other)} paid, split equally`, other, [ME, other]],
+                [`You owe ${nameOf(other)} all of it`, other, [ME]],
+              ]
+              return options.map(([label, payer, who]) => {
+                const on = !multi && splitType === 'equal' && paidBy === payer && included.length === who.length && who.every((id) => included.includes(id))
+                return (
+                  <button
+                    type="button"
+                    key={label}
+                    className={on ? 'chip on' : 'chip'}
+                    aria-pressed={on}
+                    onClick={() => {
+                      setMulti(false)
+                      setPaidBy(payer)
+                      setSplitType('equal')
+                      setIncluded(who)
+                    }}
+                  >
+                    {label}
+                  </button>
+                )
+              })
+            })()}
+          </div>
+        )}
         <div className="grid2">
           <label className="field">
             Paid by

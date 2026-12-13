@@ -156,3 +156,37 @@ alter table public.groups add column if not exists note text check (note is null
 
 -- 2.7: per-group choice between simplified and exact debts (null means simplified)
 alter table public.groups add column if not exists simplify boolean;
+
+-- 2.8: a code that lets anyone join a whole group
+alter table public.groups add column if not exists invite_code text unique;
+
+create or replace function public.join_group(code text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare
+  gid uuid;
+  me uuid;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Not signed in';
+  end if;
+  select g.id into gid from public.groups g where g.invite_code = upper(trim(code)) and not g.direct;
+  if gid is null then
+    raise exception 'That invite code was not found or has already been used';
+  end if;
+  select p.id into me from public.people p
+   where p.user_id = (select auth.uid()) and p.created_by = (select auth.uid())
+   order by p.created_at limit 1;
+  if me is null then
+    raise exception 'Your account is still being set up. Try again in a moment.';
+  end if;
+  if not exists (
+    select 1 from public.group_members gm join public.people p on p.id = gm.person_id
+     where gm.group_id = gid and p.user_id = (select auth.uid())
+  ) then
+    insert into public.group_members (group_id, person_id) values (gid, me);
+  end if;
+  return gid;
+end
+$$;
+revoke all on function public.join_group(text) from public, anon;
+grant execute on function public.join_group(text) to authenticated;

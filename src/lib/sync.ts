@@ -28,6 +28,8 @@ export interface LocalGroup {
   note?: string
   /** False when the group shows exact pair-by-pair debts instead of the fewest payments. */
   simplify?: boolean
+  /** A code anyone can use to join this group. */
+  inviteCode?: string
 }
 export interface LocalData {
   people: LocalPerson[]
@@ -49,6 +51,7 @@ export interface GroupRow {
   direct: boolean
   note?: string | null
   simplify?: boolean | null
+  invite_code?: string | null
 }
 export interface MemberRow {
   group_id: string
@@ -125,7 +128,7 @@ export function toLocal(rows: Rows, uid: string): LocalData {
   const groups = rows.groups.map((g): LocalGroup => {
     const memberIds = [...new Set(rows.members.filter((m) => m.group_id === g.id && byId.has(m.person_id)).map((m) => idOf(m.person_id)))]
     memberIds.sort((a, b) => Number(b === ME) - Number(a === ME))
-    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}), ...(g.note ? { note: g.note } : {}), ...(g.simplify === false ? { simplify: false } : {}) }
+    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}), ...(g.note ? { note: g.note } : {}), ...(g.simplify === false ? { simplify: false } : {}), ...(g.invite_code ? { inviteCode: g.invite_code } : {}) }
   })
 
   const entries = rows.entries.map((e): Entry => {
@@ -188,7 +191,7 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
     return id
   }
 
-  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct, note: g.note || null, simplify: g.simplify === false ? false : null }))
+  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct, note: g.note || null, simplify: g.simplify === false ? false : null, invite_code: g.inviteCode ?? null }))
 
   const members: MemberRow[] = []
   for (const g of local.groups) {

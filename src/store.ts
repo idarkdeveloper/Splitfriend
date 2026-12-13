@@ -23,6 +23,8 @@ export interface AppState {
   pin?: string
   /** Recently deleted entries, newest first, so they can be restored. Kept on this device. */
   trash?: { entry: Entry; at: string }[]
+  /** Entries that arrived from friends' phones and have not been looked at yet. */
+  unseen?: string[]
 }
 
 /** The PIN is stored as a hash, never as typed. */
@@ -106,6 +108,16 @@ export const CATEGORIES = [
   { emoji: '🎬', label: 'Entertainment' },
   { emoji: '✈️', label: 'Travel' },
   { emoji: '🎁', label: 'Gifts' },
+  { emoji: '🛍️', label: 'Shopping' },
+  { emoji: '⛽', label: 'Fuel' },
+  { emoji: '📱', label: 'Phone and internet' },
+  { emoji: '💊', label: 'Health' },
+  { emoji: '🎓', label: 'Education' },
+  { emoji: '🧹', label: 'Household' },
+  { emoji: '🧒', label: 'Kids' },
+  { emoji: '🐾', label: 'Pets' },
+  { emoji: '🏋️', label: 'Sports' },
+  { emoji: '💼', label: 'Work' },
 ]
 export const categoryLabel = (emoji?: string) => CATEGORIES.find((c) => c.emoji === emoji)?.label ?? 'General'
 

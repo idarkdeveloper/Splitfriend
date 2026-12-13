@@ -2573,3 +2573,75 @@ a.btn {
   border-radius: var(--radius-m);
   background: var(--bg);
 }
+
+/* ---------- New-activity badge, quick split, comment delete ---------- */
+.tab-icon {
+  position: relative;
+}
+
+.badge {
+  position: absolute;
+  top: -4px;
+  right: -8px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.65rem;
+  font-weight: 700;
+  animation: check-pop 0.4s var(--spring) both;
+}
+
+.new-pill {
+  margin-left: var(--space-2);
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.65rem;
+  font-weight: 700;
+  vertical-align: 2px;
+}
+
+.quick {
+  display: flex;
+  gap: var(--space-2);
+  margin: var(--space-3) calc(var(--space-4) * -1) 0;
+  padding: 0 var(--space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.quick::-webkit-scrollbar {
+  display: none;
+}
+
+.quick .chip {
+  flex: none;
+  min-height: 36px;
+  border: 1.5px solid var(--line);
+  background: var(--input);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.quick .chip.on {
+  border-color: var(--primary);
+  background: var(--tint);
+  color: var(--primary);
+}
+
+.comment-delete {
+  display: block;
+  margin-top: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--neg);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}

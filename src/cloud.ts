@@ -45,7 +45,7 @@ async function fetchAll<T>(table: string, columns: string, order: string): Promi
 async function fetchRows(): Promise<Rows> {
   const [people, groups, members, entries] = await Promise.all([
     fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code', 'created_at'),
-    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify', 'created_at'),
+    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code', 'created_at'),
     fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
@@ -190,7 +190,13 @@ export function useCloud(
         if (!isEmptyDiff(pending())) queued.current = true // edited while fetching: push that first
         else if (!isEmptyDiff(diffRows(snapshot.current!, rows))) {
           setSnapshot(rows)
-          setState((s) => ({ ...s, ...toLocal(rows, uid) }))
+          // Entries that arrive from other phones are remembered as unseen until the Activity tab is opened.
+          setState((s) => {
+            const next = toLocal(rows, uid)
+            const had = new Set(s.entries.map((e) => e.id))
+            const fresh = next.entries.filter((e) => !had.has(e.id)).map((e) => e.id)
+            return { ...s, ...next, ...(fresh.length ? { unseen: [...(s.unseen ?? []), ...fresh].slice(-200) } : {}) }
+          })
         }
       }
       setStatus('synced')
@@ -345,7 +351,13 @@ export function useCloud(
       return (await supabase.auth.updateUser({ password })).error?.message ?? null
     },
     redeem: async (code) => {
-      const { error } = await supabase.rpc('redeem_invite', { code })
+      // A code is either for one friend's place in your groups, or for a whole group.
+      let { error } = await supabase.rpc('redeem_invite', { code })
+      if (error?.code) {
+        const group = await supabase.rpc('join_group', { code })
+        if (!group.error) error = null
+        else if (!group.error.code) error = group.error
+      }
       if (error) return error.code ? error.message : 'Could not reach the server. Check your connection.'
       await sync(true)
       return null

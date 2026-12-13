@@ -38,7 +38,7 @@ type Modal =
   | { type: 'payment'; entry: Entry }
   | { type: 'group'; group?: Group }
   | { type: 'pick' }
-  | { type: 'friend' }
+  | { type: 'friend'; person?: { id: string; name: string } }
   | { type: 'pin' }
   | null
 interface Toast {
@@ -62,7 +62,11 @@ const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 const navigate = transition
 
 /** Things any list row can do to entries, wherever it sits. */
-const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry) => void }>({ remove: () => {}, edit: () => {} })
+const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry) => void; unseen: ReadonlySet<string> }>({
+  remove: () => {},
+  edit: () => {},
+  unseen: new Set(),
+})
 
 const GOOD_NEWS = /added|recorded|updated|restored|joined|changed|downloaded|copied/i
 
@@ -100,6 +104,15 @@ export default function App() {
   const openScreen = (next: Screen) => navigate(next.name === 'tabs' ? 'back' : 'forward', () => setScreen(next))
   const [modal, setModal] = useState<Modal>(null)
   const [toast, setToast] = useState<Toast | null>(null)
+
+  // Things friends added stay marked as new while the Activity tab is open, and are cleared on leaving it.
+  const lastTab = useRef(tab)
+  useEffect(() => {
+    if (lastTab.current === 'activity' && tab !== 'activity' && state.unseen?.length) setState((s) => ({ ...s, unseen: [] }))
+    lastTab.current = tab
+  }, [tab, state.unseen, setState])
+  const liveIds = useMemo(() => new Set(state.entries.map((e) => e.id)), [state.entries])
+  const unseen = useMemo(() => new Set((state.unseen ?? []).filter((id) => liveIds.has(id))), [state.unseen, liveIds])
 
   // App lock: ask for the PIN when the app opens, and again after it has been in the background for a minute.
   const [locked, setLocked] = useState(() => !!state.pin)
@@ -170,9 +183,14 @@ export default function App() {
   useEffect(() => {
     if (!inviteAfterSync || !cloud.signedIn || cloud.loading) return
     const code = newInviteCode()
-    setState((s) => ({ ...s, people: s.people.map((p) => (p.id === inviteAfterSync && !p.inviteCode ? { ...p, inviteCode: code } : p)) }))
+    const groupId = inviteAfterSync.startsWith('group:') ? inviteAfterSync.slice(6) : null
+    setState((s) =>
+      groupId
+        ? { ...s, groups: s.groups.map((g) => (g.id === groupId && !g.inviteCode ? { ...g, inviteCode: code } : g)) }
+        : { ...s, people: s.people.map((p) => (p.id === inviteAfterSync && !p.inviteCode ? { ...p, inviteCode: code } : p)) },
+    )
     setInviteAfterSync(null)
-    setToast({ text: 'Sync is on. Tap Share code to send the invite.' })
+    setToast({ text: groupId ? 'Sync is on. Tap Invite again to share the code.' : 'Sync is on. Tap Share code to send the invite.' })
   }, [inviteAfterSync, cloud.signedIn, cloud.loading, setState])
 
   // Placeholder rows cover the first load from the account, then cross-fade into the real lists.
@@ -270,7 +288,7 @@ export default function App() {
   const choices = state.groups.filter((g) => !g.direct).length + state.people.length - 1
 
   return (
-    <Actions.Provider value={{ remove: removeEntries, edit: editEntry }}>
+    <Actions.Provider value={{ remove: removeEntries, edit: editEntry, unseen }}>
     <div className="app">
       <header className="topbar">
         {onTabs ? (
@@ -325,6 +343,21 @@ export default function App() {
             onOpenEntry={openEntry}
             onSettle={(transfer) => setModal({ type: 'settle', group: openGroup, transfer })}
             onShare={share}
+            signedIn={cloud.signedIn}
+            onInvite={async () => {
+              if (!cloud.signedIn) {
+                const problem = await cloud.startGuest()
+                if (problem) return notify(problem)
+                setInviteAfterSync(`group:${openGroup.id}`)
+                return notify('Turning on sync…')
+              }
+              const code = openGroup.inviteCode ?? newInviteCode()
+              if (!openGroup.inviteCode) setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, inviteCode: code } : g)) }))
+              void share(
+                `Join ${openGroup.name} on Splitfriend`,
+                `Join our group "${openGroup.name}" on Splitfriend. Install the app, open Account and enter invite code ${code}`,
+              )
+            }}
             onSimplify={(on) =>
               setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, simplify: on ? undefined : false } : g)) }))
             }
@@ -391,6 +424,7 @@ export default function App() {
                 `Join me on Splitfriend so we can share expenses. Install the app, open Account and enter invite code ${code}`,
               )
             }}
+            onRename={() => setModal({ type: 'friend', person: { id: openFriend.id, name: openFriend.name } })}
             onRemove={() => {
               setState((s) => ({
                 ...s,
@@ -439,6 +473,11 @@ export default function App() {
             <button key={id} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => tab !== id && navigate('tab', () => setTab(id))}>
               <span className="tab-icon">
                 <TabIcon />
+                {id === 'activity' && unseen.size > 0 && (
+                  <b className="badge" aria-label={`${unseen.size} new`}>
+                    {unseen.size > 9 ? '9+' : unseen.size}
+                  </b>
+                )}
               </span>
               {label}
             </button>
@@ -483,6 +522,12 @@ export default function App() {
                   ? { ...e, comments: [...(e.comments ?? []), { id: uid(), by: ME, text, at: new Date().toISOString() }] }
                   : e,
               ),
+            }))
+          }
+          onDeleteComment={(id) =>
+            setState((s) => ({
+              ...s,
+              entries: s.entries.map((e) => (e.id === modal.entry.id ? { ...e, comments: (e.comments ?? []).filter((c) => c.id !== id) } : e)),
             }))
           }
           onDelete={() => deleteEntry(modal.entry)}
@@ -574,13 +619,18 @@ export default function App() {
       )}
       {modal?.type === 'friend' && (
         <FriendForm
-          taken={state.people.map((p) => p.name.toLowerCase())}
+          person={modal.person}
+          taken={state.people.filter((p) => p.id !== modal.person?.id).map((p) => p.name.toLowerCase())}
           onSave={(name) => {
+            const editing = modal.person
             transition('swap', () => {
-              setState((s) => ({ ...s, people: [...s.people, { id: uid(), name, mine: true }] }))
+              setState((s) => ({
+                ...s,
+                people: editing ? s.people.map((p) => (p.id === editing.id ? { ...p, name } : p)) : [...s.people, { id: uid(), name, mine: true }],
+              }))
               setModal(null)
             })
-            notify(`${name} added`)
+            notify(editing ? 'Name updated' : `${name} added`)
           }}
           onClose={() => setModal(null)}
         />
@@ -789,8 +839,18 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
   )
 }
 
-function FriendForm({ taken, onSave, onClose }: { taken: string[]; onSave: (name: string) => void; onClose: () => void }) {
-  const [name, setName] = useState('')
+function FriendForm({
+  person,
+  taken,
+  onSave,
+  onClose,
+}: {
+  person?: { id: string; name: string }
+  taken: string[]
+  onSave: (name: string) => void
+  onClose: () => void
+}) {
+  const [name, setName] = useState(person?.name ?? '')
   const [error, setError] = useState('')
   const submit = (ev: FormEvent) => {
     ev.preventDefault()
@@ -800,7 +860,7 @@ function FriendForm({ taken, onSave, onClose }: { taken: string[]; onSave: (name
     onSave(n)
   }
   return (
-    <Sheet title="Add friend" onClose={onClose}>
+    <Sheet title={person ? 'Rename friend' : 'Add friend'} onClose={onClose}>
       <form onSubmit={submit}>
         <label className="field">
           Name
@@ -809,7 +869,7 @@ function FriendForm({ taken, onSave, onClose }: { taken: string[]; onSave: (name
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
           <button className="btn" type="submit">
-            Add friend
+            {person ? 'Save name' : 'Add friend'}
           </button>
         </div>
       </form>
@@ -829,9 +889,11 @@ function FriendView({
   onSettleAll,
   onRemind,
   onInvite,
+  onRename,
   onRemove,
   signedIn,
 }: ViewCtx & {
+  onRename: () => void
   personId: string
   onOpenGroup: (id: string) => void
   onAddExpense: () => void
@@ -925,6 +987,11 @@ function FriendView({
         <EntryList entries={directEntries} state={state} money={money} nameOf={nameOf} onClick={onOpenEntry} />
       )}
 
+      {person && !person.linked && (person.mine || !signedIn) && (
+        <button className="link" onClick={onRename}>
+          Rename {person.name}
+        </button>
+      )}
       {removable && (
         <button className="link danger-text" onClick={onRemove}>
           Remove friend
@@ -1009,7 +1076,7 @@ function EntryList({
   labelFor,
 }: Ctx & { entries: Entry[]; onClick: (e: Entry) => void; labelFor?: (e: Entry) => string | undefined }) {
   const [query, setQuery] = useState('')
-  const { remove, edit } = useContext(Actions)
+  const { remove, edit, unseen } = useContext(Actions)
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.map((id) => entries.find((e) => e.id === id)).filter((e): e is Entry => !!e)
   const picking = chosen.length > 0
@@ -1057,6 +1124,7 @@ function EntryList({
                   label={labelFor?.(e)}
                   picking={picking}
                   picked={picked.includes(e.id)}
+                  isNew={unseen.has(e.id)}
                   onPick={() => toggle(e.id)}
                   onClick={() => onClick(e)}
                   onDelete={() => remove([e.id])}
@@ -1111,10 +1179,12 @@ function EntryRow({
   label,
   picking,
   picked,
+  isNew,
   onPick,
   onDelete,
   onEdit,
 }: Ctx & {
+  isNew?: boolean
   entry: Entry
   onClick: () => void
   label?: string
@@ -1150,7 +1220,10 @@ function EntryRow({
           )}
         </span>
         <span className="row-main">
-          {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
+          <span>
+            {isPayment ? `${nameOf(entry.paidBy)} paid ${nameOf(receiver)}` : entry.description}
+            {isNew && <b className="new-pill">New</b>}
+          </span>
           <small>
             {isPayment ? 'Payment' : `${payerCount > 1 ? `${payerCount} people` : nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {shortDate(entry.date)}
             {entry.repeat ? ' · 🔁' : ''}
@@ -1186,9 +1259,12 @@ function GroupView({
   onShare,
   onSaveNote,
   onSimplify,
+  onInvite,
   onExport,
 }: ViewCtx & {
   group: Group
+  onInvite: () => void
+  signedIn: boolean
   onSimplify: (on: boolean) => void
   onSaveNote: (note: string) => void
   onAddExpense: () => void
@@ -1271,6 +1347,17 @@ function GroupView({
           Settle up
         </button>
       </div>
+
+      <section className="card invite">
+        <p className="muted">
+          {group.inviteCode
+            ? `Group invite code ${group.inviteCode}. Anyone who enters it under Account joins this group.`
+            : 'Invite people to this group with one code. They join from their own phone, no account needed.'}
+        </p>
+        <button className="btn small ghost" onClick={onInvite}>
+          {group.inviteCode ? 'Share code' : 'Invite'}
+        </button>
+      </section>
 
       <section className="card notes">
         <div className="section-head">
@@ -1574,10 +1661,12 @@ function ExpenseDetail({
   onEdit,
   onCopy,
   onComment,
+  onDeleteComment,
   onDelete,
   onShare,
   onClose,
 }: ViewCtx & {
+  onDeleteComment: (id: string) => void
   entry: Entry
   group: Group
   signedIn: boolean
@@ -1668,6 +1757,11 @@ function ExpenseDetail({
                 {nameOf(c.by)} · {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
               </small>
               {c.text}
+              {c.by === ME && (
+                <button className="comment-delete" onClick={() => onDeleteComment(c.id)} aria-label="Delete comment">
+                  Delete
+                </button>
+              )}
             </li>
           ))}
         </ul>
