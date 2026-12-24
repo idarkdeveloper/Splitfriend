@@ -87,7 +87,7 @@ describe('toRows', () => {
     const d = diffRows(r, toRows(local, r, A))
     expect(d.people.insert.map((p) => p.name)).toEqual(['Lena'])
     expect(d.people.remove).toEqual([])
-    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null, simplify: null, invite_code: null }])
+    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null, simplify: null, invite_code: null, currency: null, deleted_at: null, created_by: null }])
     expect(d.members.insert).toEqual([{ group_id: trip, person_id: '80000000-0000-4000-8000-000000000008' }])
     expect(d.members.remove).toEqual([{ group_id: trip, person_id: omar }])
     expect(d.entries.remove).toHaveLength(1)
@@ -100,6 +100,20 @@ describe('toRows', () => {
     const d = diffRows(r, toRows(local, r, B))
     expect(d.people.remove).toEqual([])
     expect(d.people.update.map((p) => p.id)).toEqual([selfB])
+  })
+})
+
+describe('group currency and deletion', () => {
+  it('keeps currency, deletion day and creator in step without extra writes', () => {
+    const r = { ...rows(B), groups: rows(B).groups.map((g) => ({ ...g, currency: 'PKR', deleted_at: '2026-12-01', created_by: A })) }
+    const mine = toLocal(r, A)
+    expect(mine.groups[0]).toMatchObject({ currency: 'PKR', deletedAt: '2026-12-01', mine: true })
+    expect(toLocal(r, B).groups[0].mine).toBe(false)
+    expect(isEmptyDiff(diffRows(r, toRows(mine, r, A)))).toBe(true)
+    const { deletedAt: _gone, ...restored } = mine.groups[0]
+    const d = diffRows(r, toRows({ ...mine, groups: [restored] }, r, A))
+    expect(d.groups.update).toMatchObject([{ currency: 'PKR', deleted_at: null }])
+    expect(d.groups.remove).toEqual([])
   })
 })
 

@@ -190,3 +190,85 @@ end
 $$;
 revoke all on function public.join_group(text) from public, anon;
 grant execute on function public.join_group(text) to authenticated;
+
+-- 3.0: one currency per group, restorable group deletion, and joining as a member who was added by name
+alter table public.groups
+  add column if not exists currency text check (currency is null or currency ~ '^[A-Z]{3}$'),
+  add column if not exists deleted_at date;
+
+-- What a group code leads to: the group's name and the members nobody has claimed yet.
+create or replace function public.group_invite(code text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  gid uuid;
+  gname text;
+begin
+  if (select auth.uid()) is null then raise exception 'Not signed in'; end if;
+  select g.id, g.name into gid, gname from public.groups g
+   where g.invite_code = upper(trim(code)) and not g.direct and g.deleted_at is null;
+  if gid is null then raise exception 'That invite code was not found or has already been used'; end if;
+  return jsonb_build_object(
+    'name', gname,
+    'member', exists (select 1 from public.group_members m join public.people p on p.id = m.person_id
+                       where m.group_id = gid and p.user_id = (select auth.uid())),
+    'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by p.name)
+                          from public.group_members m join public.people p on p.id = m.person_id
+                         where m.group_id = gid and p.user_id is null and p.created_by <> (select auth.uid())), '[]'::jsonb));
+end
+$$;
+
+-- Join a group by its code, either as someone new (person null) or as a member who was added by name.
+create or replace function public.join_group_as(code text, person uuid default null) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare
+  gid uuid;
+  me uuid;
+  uid uuid := (select auth.uid());
+begin
+  if uid is null then raise exception 'Not signed in'; end if;
+  select g.id into gid from public.groups g
+   where g.invite_code = upper(trim(code)) and not g.direct and g.deleted_at is null;
+  if gid is null then raise exception 'That invite code was not found or has already been used'; end if;
+  if exists (select 1 from public.group_members m join public.people p on p.id = m.person_id
+              where m.group_id = gid and p.user_id = uid) then
+    return gid;
+  end if;
+  select p.id into me from public.people p where p.user_id = uid and p.created_by = uid order by p.created_at limit 1;
+  if me is null then raise exception 'Your account is still being set up. Try again in a moment.'; end if;
+
+  if person is null then
+    insert into public.group_members (group_id, person_id) values (gid, me);
+    return gid;
+  end if;
+
+  perform 1 from public.people p join public.group_members m on m.person_id = p.id
+    where p.id = person and m.group_id = gid and p.user_id is null and p.created_by <> uid for update of p;
+  if not found then raise exception 'Someone has already joined as that person'; end if;
+
+  if not exists (select 1 from public.group_members m where m.person_id = person and m.group_id <> gid) then
+    -- Only known in this group: that person simply becomes this user.
+    update public.people set user_id = uid, invite_code = null where id = person;
+  else
+    -- Also used in other groups, which this code must not open: hand over this group's records only.
+    insert into public.group_members (group_id, person_id) values (gid, me);
+    update public.entries e set
+      paid_by = case when e.paid_by = person then me else e.paid_by end,
+      splits = replace(e.splits::text, person::text, me::text)::jsonb,
+      inputs = replace(e.inputs::text, person::text, me::text)::jsonb,
+      payers = replace(e.payers::text, person::text, me::text)::jsonb,
+      items = replace(e.items::text, person::text, me::text)::jsonb,
+      comments = replace(e.comments::text, person::text, me::text)::jsonb,
+      updated_at = now()
+    where e.group_id = gid;
+    delete from public.group_members where group_id = gid and person_id = person;
+  end if;
+  return gid;
+end
+$$;
+
+-- Older app versions still call this one: it must not let anyone into a deleted group.
+create or replace function public.join_group(code text) returns uuid
+language sql security definer set search_path = '' as $$ select public.join_group_as(code, null) $$;
+
+revoke all on function public.group_invite(text), public.join_group_as(text, uuid), public.join_group(text) from public, anon;
+grant execute on function public.group_invite(text), public.join_group_as(text, uuid), public.join_group(text) to authenticated;

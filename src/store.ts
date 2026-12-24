@@ -92,9 +92,24 @@ export const emptyState = (currency: string, name = 'You'): AppState => ({
 
 export const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'PKR', 'CAD', 'AUD', 'AED', 'SAR', 'QAR', 'TRY', 'CNY', 'MYR', 'THB', 'SGD', 'CHF']
 
+const formatters = new Map<string, (cents: number) => string>()
 export const makeFormatter = (currency: string) => {
-  const fmt = new Intl.NumberFormat(undefined, { style: 'currency', currency })
-  return (cents: number) => fmt.format(cents / 100)
+  let format = formatters.get(currency)
+  if (!format) {
+    const fmt = new Intl.NumberFormat(undefined, { style: 'currency', currency })
+    formatters.set(currency, (format = (cents) => fmt.format(cents / 100)))
+  }
+  return format
+}
+
+const ZONES: Record<string, string> = {
+  'Asia/Karachi': 'PKR', 'Asia/Kolkata': 'INR', 'Asia/Calcutta': 'INR', 'Asia/Dubai': 'AED', 'Asia/Riyadh': 'SAR', 'Asia/Qatar': 'QAR',
+  'Europe/Istanbul': 'TRY', 'Asia/Shanghai': 'CNY', 'Asia/Kuala_Lumpur': 'MYR', 'Asia/Bangkok': 'THB', 'Asia/Singapore': 'SGD',
+  'Europe/London': 'GBP', 'Europe/Zurich': 'CHF', 'America/Toronto': 'CAD', 'America/Vancouver': 'CAD',
+}
+/** A sensible first guess at the currency, from where the phone says it is. */
+export function guessCurrency(zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''): string {
+  return ZONES[zone] ?? (zone.startsWith('Australia/') ? 'AUD' : zone.startsWith('Europe/') ? 'EUR' : 'USD')
 }
 
 export const CATEGORIES = [

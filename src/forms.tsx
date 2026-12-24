@@ -25,7 +25,18 @@ export function Empty({ text, children }: { text: string; children?: ReactNode }
 /** What had focus before the first panel opened, so it can be given back when the last one closes. */
 let opener: HTMLElement | null = null
 
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({
+  title,
+  onClose,
+  guard,
+  children,
+}: {
+  title: string
+  onClose: () => void
+  /** Ask before closing once something has been typed or changed. */
+  guard?: boolean
+  children: ReactNode
+}) {
   const [closing, setClosing] = useState(false)
   useState(() => {
     const el = document.activeElement
@@ -36,8 +47,14 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   const dragFrom = useRef<number | null>(null)
 
   // Let the sheet slide away before it is removed.
-  const close = () => {
+  const changed = useRef(false)
+  const [asking, setAsking] = useState(false)
+  const close = (sure = false) => {
     if (closing) return
+    if (guard && changed.current && !sure) {
+      if (sheet.current) sheet.current.style.transform = ''
+      return setAsking(true)
+    }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return onClose()
     setClosing(true)
     setTimeout(onClose, 190)
@@ -51,9 +68,10 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
     if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
       if (!panel) return
-      if (e.key === 'Escape') return closeRef.current()
+      const question = panel.querySelector<HTMLElement>('.discard')
+      if (e.key === 'Escape') return question ? setAsking(false) : closeRef.current()
       if (e.key !== 'Tab') return
-      const stops = [...panel.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea')].filter(
+      const stops = [...(question ?? panel).querySelectorAll<HTMLElement>('button, a[href], input, select, textarea')].filter(
         (el) => !el.hasAttribute('disabled') && el.offsetParent !== null,
       )
       if (!stops.length) return
@@ -101,11 +119,27 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
         </div>
         <div className="section-head">
           <h2>{title}</h2>
-          <button className="icon-btn dark" onClick={close} aria-label="Close">
+          <button className="icon-btn dark" onClick={() => close()} aria-label="Close">
             <IconClose />
           </button>
         </div>
-        {children}
+        <div onChange={() => (changed.current = true)}>{children}</div>
+        {asking && (
+          <div className="discard" role="alertdialog" aria-label="Discard changes?">
+            <p>
+              <b>Discard what you entered?</b>
+              <small>It has not been saved.</small>
+            </p>
+            <div className="actions">
+              <button type="button" className="btn" autoFocus onClick={() => setAsking(false)}>
+                Keep editing
+              </button>
+              <button type="button" className="btn danger" onClick={() => close(true)}>
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -315,7 +349,7 @@ export function ExpenseForm({
   }
 
   return (
-    <Sheet title={editing ? 'Edit expense' : 'Add expense'} onClose={onClose}>
+    <Sheet title={editing ? 'Edit expense' : 'Add expense'} onClose={onClose} guard>
       <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="cats-head">
           <span className="field-label" id="cats-label">
@@ -691,7 +725,7 @@ export function SettleForm({
   ))
 
   return (
-    <Sheet title={entry ? 'Edit payment' : 'Settle up'} onClose={onClose}>
+    <Sheet title={entry ? 'Edit payment' : 'Settle up'} onClose={onClose} guard>
       <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="grid2">
           <label className="field">
@@ -758,6 +792,8 @@ export function GroupForm({
   const [people, setPeople] = useState(state.people)
   const [memberIds, setMemberIds] = useState<string[]>(group?.memberIds ?? [ME])
   const [newName, setNewName] = useState('')
+  const [currency, setCurrency] = useState(group?.currency ?? state.currency)
+  const hasEntries = !!group && state.entries.some((e) => e.groupId === group.id)
   const { form, error, fail, clear, field } = useFormError()
 
   // People who already appear in this group's expenses cannot be removed from it.
@@ -783,11 +819,11 @@ export function GroupForm({
     ev.preventDefault()
     if (!name.trim()) return fail('name', 'Give the group a name.')
     if (memberIds.length < 2) return fail('member', 'Add at least one other person.')
-    onSave({ ...group, id: group?.id ?? uid(), name: name.trim(), emoji, memberIds }, people)
+    onSave({ ...group, id: group?.id ?? uid(), name: name.trim(), emoji, memberIds, currency }, people)
   }
 
   return (
-    <Sheet title={group ? 'Edit group' : 'New group'} onClose={onClose}>
+    <Sheet title={group ? 'Edit group' : 'New group'} onClose={onClose} guard>
       <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="emoji-row">
           {GROUP_EMOJIS.map((c) => (
@@ -800,6 +836,20 @@ export function GroupForm({
           Group name
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Trip to Lisbon" autoFocus {...field('name')} />
         </label>
+
+        <label className="field">
+          Currency
+          <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            {CURRENCIES.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+        <p className="muted hint">
+          {hasEntries && currency !== (group?.currency ?? state.currency)
+            ? `Amounts are not converted: 100 ${group?.currency ?? state.currency} becomes 100 ${currency} for everyone in the group.`
+            : 'Everyone in the group sees amounts in this currency.'}
+        </p>
 
         <p className="field-label">Members</p>
         <ul className="list plain split-list">
@@ -814,7 +864,10 @@ export function GroupForm({
                     disabled={locked.has(p.id)}
                     onChange={() => setMemberIds((cur) => (on ? cur.filter((x) => x !== p.id) : [...cur, p.id]))}
                   />
-                  {p.name}
+                  <span className="row-main">
+                    {p.name}
+                    {group && locked.has(p.id) && <small>{p.id === ME ? 'You' : 'Has expenses here, so cannot be removed'}</small>}
+                  </span>
                 </label>
               </li>
             )
@@ -838,13 +891,20 @@ export function GroupForm({
           </button>
         </div>
 
+        {group && (
+          <div className="danger-zone">
+            <p className="muted hint">
+              Deleting removes the group and its expenses for everyone in it. Anyone in the group can restore it from Account for 30 days.
+            </p>
+            <HoldButton className="btn danger wide" onConfirm={() => onDelete(group.id)}>
+              Hold to delete group
+            </HoldButton>
+          </div>
+        )}
         <FormFoot error={error}>
           <button className="btn" type="submit">
             Save group
           </button>
-          {group && (
-            <HoldButton onConfirm={() => onDelete(group.id)}>Hold to delete</HoldButton>
-          )}
         </FormFoot>
       </form>
     </Sheet>

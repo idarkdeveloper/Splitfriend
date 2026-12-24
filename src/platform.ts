@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core'
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 
 export const isNative = Capacitor.isNativePlatform()
@@ -23,7 +24,16 @@ export async function shareText(title: string, text: string): Promise<'shared' |
 
 /** Hand a text file to the user: a download in the browser, the share sheet inside the Android app. */
 export async function exportFile(name: string, text: string, mime: string): Promise<'saved' | 'shared' | 'copied' | 'cancelled'> {
-  if (isNative) return shareText(name, text)
+  if (isNative) {
+    // Share a real file, so it can be saved to Files or Drive and opened again (a backup can only be restored from a file).
+    try {
+      const { uri } = await Filesystem.writeFile({ path: name, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 })
+      await Share.share({ title: name, files: [uri] })
+      return 'shared'
+    } catch {
+      return 'cancelled'
+    }
+  }
   const url = URL.createObjectURL(new Blob([text], { type: mime }))
   const a = document.createElement('a')
   a.href = url

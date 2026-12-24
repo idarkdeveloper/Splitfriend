@@ -1,9 +1,9 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
-import { advanceRepeats, balancesWith, csvCell, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
+import { advanceRepeats, balancesWith, csvCell, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, parseCents, toCsv, type Entry, type Transfer } from './lib/money'
 import { Empty, ExpenseForm, GroupForm, SettleForm, Sheet, type Ctx } from './forms'
-import { receiptUrl, uploadReceipt, useCloud, type Cloud } from './cloud'
+import { receiptUrl, uploadReceipt, useCloud, type Cloud, type JoinChoice } from './cloud'
 import { newInviteCode } from './lib/sync'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus, IconSearch } from './icons'
 import { exportFile, isNative, shareText } from './platform'
@@ -16,6 +16,7 @@ import {
   ME,
   categoryLabel,
   emptyState,
+  guessCurrency,
   hashPin,
   isBackup,
   makeFormatter,
@@ -41,13 +42,24 @@ type Modal =
   | { type: 'friend'; person?: { id: string; name: string } }
   | { type: 'pin' }
   | null
+interface Join {
+  code: string
+  phase: 'waiting' | 'busy' | 'choose'
+  choice?: JoinChoice
+}
 interface Toast {
   text: string
-  undoTo?: AppState
+  /** Takes back just this action, leaving anything that changed since alone. */
+  undo?: (s: AppState) => AppState
 }
 
 /** Views get the shared context plus a way to name any group, including one-to-one ones. */
-type ViewCtx = Ctx & { groupLabel: (g: Group) => string }
+type ViewCtx = Ctx & {
+  groupLabel: (g: Group) => string
+  /** The currency a group's amounts are in. */
+  currencyIn: (groupId: string) => string
+  moneyIn: (groupId: string) => (cents: number) => string
+}
 
 const daysAgo = (n: number) => {
   const d = new Date(Date.now() - n * 86_400_000)
@@ -62,10 +74,11 @@ const otherMember = (g: Group) => g.memberIds.find((id) => id !== ME) ?? ME
 const navigate = transition
 
 /** Things any list row can do to entries, wherever it sits. */
-const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry) => void; unseen: ReadonlySet<string> }>({
+const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry) => void; unseen: ReadonlySet<string>; moneyIn: (groupId: string) => (cents: number) => string }>({
   remove: () => {},
   edit: () => {},
   unseen: new Set(),
+  moneyIn: () => String,
 })
 
 const GOOD_NEWS = /added|recorded|updated|restored|joined|changed|downloaded|copied/i
@@ -98,7 +111,27 @@ function useCountUp(key: string, target: number) {
 }
 
 export default function App() {
-  const [state, setState] = useAppState()
+  const [stored, setState] = useAppState()
+  // Deleted groups stay stored so they can be restored, but nothing on screen or in the sums should see them.
+  const state = useMemo(() => {
+    const gone = new Set(stored.groups.filter((g) => g.deletedAt).map((g) => g.id))
+    if (!gone.size) return stored
+    return { ...stored, groups: stored.groups.filter((g) => !gone.has(g.id)), entries: stored.entries.filter((e) => !gone.has(e.groupId)) }
+  }, [stored])
+  // Only the phone that created a group settles its currency and clears it away for good after 30 days.
+  useEffect(() => {
+    const owned = (g: Group) => (stored.account ? g.mine === true : true)
+    const expired = (g: Group) => !!g.deletedAt && g.deletedAt < daysAgo(30) && owned(g)
+    if (!stored.onboarded || !stored.groups.some((g) => (!g.currency && owned(g)) || expired(g))) return
+    setState((s) => {
+      const drop = new Set(s.groups.filter(expired).map((g) => g.id))
+      return {
+        ...s,
+        groups: s.groups.filter((g) => !drop.has(g.id)).map((g) => (!g.currency && owned(g) ? { ...g, currency: s.currency } : g)),
+        entries: drop.size ? s.entries.filter((e) => !drop.has(e.groupId)) : s.entries,
+      }
+    })
+  }, [stored, setState])
   const [tab, setTab] = useState<Tab>('friends')
   const [screen, setScreen] = useState<Screen>({ name: 'tabs' })
   const openScreen = (next: Screen) => navigate(next.name === 'tabs' ? 'back' : 'forward', () => setScreen(next))
@@ -147,7 +180,8 @@ export default function App() {
 
   // Android hardware back: close the sheet, then leave the detail screen, then the tab, then the app.
   const goBack = () => {
-    if (modal) setModal(null)
+    // Through the panel itself, so it can ask before throwing away what was typed.
+    if (modal || join?.phase === 'choose') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     else if (screen.name !== 'tabs') openScreen({ name: 'tabs' })
     else if (tab !== 'friends') setTab('friends')
     else return false
@@ -166,10 +200,43 @@ export default function App() {
   const money = useMemo(() => makeFormatter(state.currency), [state.currency])
   const nameOf = (id: string) => state.people.find((p) => p.id === id)?.name ?? 'Someone'
   const groupLabel = (g: Group) => (g.direct ? nameOf(otherMember(g)) : g.name)
-  const ctx: ViewCtx = { state, money, nameOf, groupLabel }
+  const currencyIn = (groupId: string) => state.groups.find((g) => g.id === groupId)?.currency ?? state.currency
+  const moneyIn = (groupId: string) => makeFormatter(currencyIn(groupId))
+  const ctx: ViewCtx = { state, money, nameOf, groupLabel, currencyIn, moneyIn }
+  /** The context for screens about one group: amounts, and new expenses, are in that group's currency. */
+  const ctxFor = (g: Group): ViewCtx => {
+    const currency = g.currency ?? state.currency
+    return { ...ctx, state: { ...state, currency }, money: makeFormatter(currency) }
+  }
 
-  const notify = (text: string, undoTo?: AppState) => setToast({ text, undoTo })
-  const cloud = useCloud(state, setState, notify)
+  const notify = (text: string, undo?: Toast['undo']) => setToast({ text, undo })
+  const cloud = useCloud(stored, setState, notify)
+
+  // Joining with an invite code: turn on guest sync if needed, use the code, and ask who you are when the group knows names.
+  const [join, setJoin] = useState<Join | null>(null)
+  const [joinError, setJoinError] = useState('')
+  const startJoin = async (code: string) => {
+    setJoinError('')
+    setJoin({ code, phase: 'waiting' })
+    const problem = cloud.signedIn ? null : await cloud.startGuest()
+    if (!problem) return
+    setJoin(null)
+    setJoinError(problem)
+  }
+  const finishJoin = async (code: string, as?: string | null) => {
+    setJoin({ code, phase: 'busy' })
+    const result = await cloud.redeem(code, as)
+    if (result && typeof result === 'object') return setJoin({ code, phase: 'choose', choice: result })
+    setJoin(null)
+    if (result) return setJoinError(result)
+    notify('Joined! Shared groups and expenses are now on this phone.')
+    navigate('tab', () => setTab('groups'))
+  }
+  useEffect(() => {
+    if (join?.phase === 'waiting' && cloud.signedIn && !cloud.loading) void finishJoin(join.code)
+    // the helpers are read as they are when the phone comes online
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [join, cloud.signedIn, cloud.loading])
 
   const updates = useUpdate()
   const [laterVersion, setLaterVersion] = useState('')
@@ -205,9 +272,10 @@ export default function App() {
   if (!state.onboarded)
     return (
       <Welcome
-        onStart={(name, currency, login) => {
+        onStart={(name, currency, login, code) => {
           setState(() => emptyState(currency, name))
-          if (login) setTab('account')
+          if (login || code) setTab('account')
+          if (code) void startJoin(code)
         }}
       />
     )
@@ -253,7 +321,11 @@ export default function App() {
       }))
       setModal(null)
     })
-    notify(gone.length > 1 ? `${gone.length} items deleted` : gone[0].kind === 'payment' ? 'Payment deleted' : 'Expense deleted', state)
+    notify(gone.length > 1 ? `${gone.length} items deleted` : gone[0].kind === 'payment' ? 'Payment deleted' : 'Expense deleted', (s) => ({
+      ...s,
+      entries: [...s.entries, ...gone.filter((e) => !s.entries.some((x) => x.id === e.id))],
+      trash: (s.trash ?? []).filter((t) => !ids.includes(t.entry.id)),
+    }))
   }
   const editEntry = (entry: Entry) => {
     const group = state.groups.find((g) => g.id === entry.groupId)
@@ -274,6 +346,7 @@ export default function App() {
       emoji: '🤝',
       memberIds: [ME, personId],
       direct: true,
+      currency: state.currency,
     }
 
   const share = async (title: string, text: string) => {
@@ -288,7 +361,7 @@ export default function App() {
   const choices = state.groups.filter((g) => !g.direct).length + state.people.length - 1
 
   return (
-    <Actions.Provider value={{ remove: removeEntries, edit: editEntry, unseen }}>
+    <Actions.Provider value={{ remove: removeEntries, edit: editEntry, unseen, moneyIn }}>
     <div className="app">
       <header className="topbar">
         {onTabs ? (
@@ -337,7 +410,7 @@ export default function App() {
           <Skeleton />
         ) : openGroup ? (
           <GroupView
-            {...ctx}
+            {...ctxFor(openGroup)}
             group={openGroup}
             onAddExpense={() => setModal({ type: 'expense', group: openGroup })}
             onOpenEntry={openEntry}
@@ -355,7 +428,7 @@ export default function App() {
               if (!openGroup.inviteCode) setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, inviteCode: code } : g)) }))
               void share(
                 `Join ${openGroup.name} on Splitfriend`,
-                `Join our group "${openGroup.name}" on Splitfriend. Install the app, open Account and enter invite code ${code}`,
+                `Join our group "${openGroup.name}" on Splitfriend. Install the app and enter invite code ${code}`,
               )
             }}
             onSimplify={(on) =>
@@ -396,12 +469,14 @@ export default function App() {
               }))
               transition('swap', () => setState((s) => ({ ...s, entries: [...s.entries, ...payments] })))
               buzz(12)
-              notify('Payment recorded', state)
+              const ids = new Set(payments.map((e) => e.id))
+              notify('Payment recorded', (s) => ({ ...s, entries: s.entries.filter((e) => !ids.has(e.id)) }))
             }}
-            onRemind={(cents) =>
+            keepFriend={stored.groups.some((g) => g.deletedAt && g.memberIds.includes(openFriend.id))}
+            onRemind={(amount) =>
               share(
                 'Splitfriend reminder',
-                `Hi ${openFriend.name}, a friendly reminder that you owe me ${money(cents)}. Tracked with Splitfriend.`,
+                `Hi ${openFriend.name}, a friendly reminder that you owe me ${amount}. Tracked with Splitfriend.`,
               )
             }
             signedIn={cloud.signedIn}
@@ -421,7 +496,7 @@ export default function App() {
                 }))
               void share(
                 'Join me on Splitfriend',
-                `Join me on Splitfriend so we can share expenses. Install the app, open Account and enter invite code ${code}`,
+                `Join me on Splitfriend so we can share expenses. Install the app and enter invite code ${code}`,
               )
             }}
             onRename={() => setModal({ type: 'friend', person: { id: openFriend.id, name: openFriend.name } })}
@@ -432,7 +507,8 @@ export default function App() {
                 groups: s.groups.filter((g) => !(g.direct && g.memberIds.includes(openFriend.id))),
               }))
               openScreen({ name: 'tabs' })
-              notify(`${openFriend.name} removed`, state)
+              const direct = state.groups.filter((g) => g.direct && g.memberIds.includes(openFriend.id))
+              notify(`${openFriend.name} removed`, (s) => ({ ...s, people: [...s.people, openFriend], groups: [...s.groups, ...direct] }))
             }}
           />
         ) : tab === 'friends' ? (
@@ -446,7 +522,7 @@ export default function App() {
             onReport={() => setModal({ type: 'report' })}
           />
         ) : (
-          <Account state={state} setState={setState} notify={notify} cloud={cloud} money={money} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
+          <Account state={state} stored={stored} setState={setState} notify={notify} cloud={cloud} moneyIn={moneyIn} join={{ busy: !!join, error: joinError, start: startJoin }} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
         )}
       </main>
 
@@ -462,7 +538,7 @@ export default function App() {
           ).map(([id, TabIcon, label]) => (
             <Fragment key={id}>
             {id === 'activity' && (
-              <button className="fab" aria-label="Add expense" onClick={() => (choices > 0 ? setModal({ type: 'pick' }) : notify('Add a friend or a group first'))}>
+              <button className="fab" aria-label="Add expense" onClick={() => setModal({ type: choices > 0 ? 'pick' : 'friend' })}>
                 <IconPlus />
               </button>
             )}
@@ -490,10 +566,10 @@ export default function App() {
             </span>
           )}
           <span>{toast.text}</span>
-          {toast.undoTo && (
+          {toast.undo && (
             <button
               onClick={() => {
-                setState(() => toast.undoTo!)
+                setState(toast.undo!)
                 setToast(null)
               }}
             >
@@ -505,7 +581,7 @@ export default function App() {
 
       {modal?.type === 'detail' && (
         <ExpenseDetail
-          {...ctx}
+          {...ctxFor(modal.group)}
           entry={state.entries.find((e) => e.id === modal.entry.id) ?? modal.entry}
           group={modal.group}
           signedIn={cloud.signedIn}
@@ -534,7 +610,7 @@ export default function App() {
       )}
       {modal?.type === 'expense' && (
         <ExpenseForm
-          {...ctx}
+          {...ctxFor(modal.group)}
           group={modal.group}
           entry={modal.entry}
           copy={modal.copy}
@@ -546,7 +622,7 @@ export default function App() {
       )}
       {modal?.type === 'settle' && (
         <SettleForm
-          {...ctx}
+          {...ctxFor(modal.group)}
           group={modal.group}
           transfer={modal.transfer}
           entry={modal.entry}
@@ -559,25 +635,24 @@ export default function App() {
           state={state}
           group={modal.group}
           onSave={(group, people) => {
+            const { name, emoji, memberIds, currency } = group
             setState((s) => ({
               ...s,
-              people,
+              // Only what the form edits: a friend may have changed the notes or added people meanwhile.
+              people: [...s.people, ...people.filter((p) => !s.people.some((x) => x.id === p.id))],
               groups: s.groups.some((g) => g.id === group.id)
-                ? s.groups.map((g) => (g.id === group.id ? group : g))
+                ? s.groups.map((g) => (g.id === group.id ? { ...g, name, emoji, memberIds, currency } : g))
                 : [...s.groups, group],
             }))
             setModal(null)
             openScreen({ name: 'group', id: group.id })
           }}
           onDelete={(id) => {
-            setState((s) => ({
-              ...s,
-              groups: s.groups.filter((g) => g.id !== id),
-              entries: s.entries.filter((e) => e.groupId !== id),
-            }))
+            const mark = (deletedAt?: string) => (s: AppState) => ({ ...s, groups: s.groups.map((g) => (g.id === id ? { ...g, deletedAt } : g)) })
+            setState(mark(today()))
             setModal(null)
             openScreen({ name: 'tabs' })
-            notify('Group deleted', state)
+            notify('Group deleted', mark())
           }}
           onClose={() => setModal(null)}
         />
@@ -658,6 +733,26 @@ export default function App() {
           }}
         />
       )}
+      {join?.phase === 'choose' && join.choice && (
+        <Sheet title="Which one is you?" onClose={() => setJoin(null)}>
+          <p className="muted hint">These people are already in {join.choice.name}. Pick your name to take over what you owe and are owed.</p>
+          <ul className="list plain">
+            {join.choice.people.map((p) => (
+              <li key={p.id}>
+                <button className="row row-btn" onClick={() => void finishJoin(join.code, p.id)}>
+                  <Avatar name={p.name} />
+                  <span className="row-main">{p.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="actions">
+            <button className="btn ghost" onClick={() => void finishJoin(join.code, null)}>
+              None of these, I'm new
+            </button>
+          </div>
+        </Sheet>
+      )}
       {modal?.type === 'pin' && (
         <PinSetup
           onSave={(pin) => {
@@ -675,7 +770,7 @@ export default function App() {
             <p className="detail-title">
               {nameOf(modal.entry.paidBy)} paid {nameOf(Object.keys(modal.entry.splits)[0])}
             </p>
-            <p className="detail-amount">{money(modal.entry.amount)}</p>
+            <p className="detail-amount">{moneyIn(modal.entry.groupId)(modal.entry.amount)}</p>
             <p className="muted">{dateOf(modal.entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
             {modal.entry.note && <p className="notice">{modal.entry.note}</p>}
           </div>
@@ -698,9 +793,11 @@ export default function App() {
   )
 }
 
-function Welcome({ onStart }: { onStart: (name: string, currency: string, login: boolean) => void }) {
+function Welcome({ onStart }: { onStart: (name: string, currency: string, login: boolean, code?: string) => void }) {
   const [name, setName] = useState('')
-  const [currency, setCurrency] = useState('USD')
+  const [currency, setCurrency] = useState(() => guessCurrency())
+  const [invited, setInvited] = useState(false)
+  const [code, setCode] = useState('')
   return (
     <div className="app welcome">
       <img className="logo big" src={logoUrl} alt="" />
@@ -710,26 +807,36 @@ function Welcome({ onStart }: { onStart: (name: string, currency: string, login:
         className="card"
         onSubmit={(e) => {
           e.preventDefault()
-          onStart(name.trim() || 'You', currency, false)
+          onStart(name.trim() || 'You', currency, false, invited ? code.trim() || undefined : undefined)
         }}
       >
         <label className="field">
           Your name
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sam" autoFocus />
         </label>
-        <label className="field">
-          Currency
-          <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
-            {CURRENCIES.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
-        </label>
+        {invited ? (
+          <label className="field">
+            Invite code
+            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" autoCapitalize="characters" autoFocus required />
+          </label>
+        ) : (
+          <label className="field">
+            Currency
+            <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+              {CURRENCIES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="actions">
           <button className="btn" type="submit">
-            Get started
+            {invited ? 'Join' : 'Get started'}
           </button>
         </div>
+        <button className="link" type="button" onClick={() => setInvited((v) => !v)}>
+          {invited ? 'Start without a code' : 'I have an invite code'}
+        </button>
         <button className="link" type="button" onClick={() => onStart(name.trim() || 'You', currency, true)}>
           Log in or create an account
         </button>
@@ -757,33 +864,69 @@ function Balance({ cents, money, self }: { cents: number; money: Ctx['money']; s
   )
 }
 
-function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: string) => void; onAdd: () => void }) {
-  const balances = balancesWith(
-    state.entries,
-    state.groups.map((g) => g.id),
-    ME,
-    exactGroups(state),
+/** One line per currency someone has a balance in. */
+function Balances({ nets }: { nets: Net[] }) {
+  if (nets.length < 2) return <Balance cents={nets[0]?.[1] ?? 0} money={makeFormatter(nets[0]?.[0] ?? 'USD')} />
+  return (
+    <span className="nets">
+      {nets.map(([currency, cents]) => (
+        <Balance key={currency} cents={cents} money={makeFormatter(currency)} />
+      ))}
+    </span>
   )
+}
+
+/** An amount and its currency; amounts in different currencies are never added together. */
+type Net = [currency: string, cents: number]
+
+function Friends({ state, currencyIn, onOpen, onAdd }: ViewCtx & { onOpen: (id: string) => void; onAdd: () => void }) {
+  const currencies = [...new Set([state.currency, ...state.groups.map((g) => currencyIn(g.id))])]
+  const balances = currencies.map(
+    (currency) =>
+      [
+        currency,
+        balancesWith(
+          state.entries,
+          state.groups.filter((g) => currencyIn(g.id) === currency).map((g) => g.id),
+          ME,
+          exactGroups(state),
+        ),
+      ] as const,
+  )
+  const size = (nets: Net[]) => Math.max(0, ...nets.map(([, cents]) => Math.abs(cents)))
   const friends = state.people
     .filter((p) => p.id !== ME)
-    .map((p) => ({ ...p, cents: balances[p.id] ?? 0 }))
-    .sort((a, b) => Math.abs(b.cents) - Math.abs(a.cents) || a.name.localeCompare(b.name))
-  const owed = friends.reduce((s, f) => s + Math.max(f.cents, 0), 0)
-  const owe = friends.reduce((s, f) => s + Math.max(-f.cents, 0), 0)
+    .map((p) => ({ ...p, nets: balances.map(([currency, b]): Net => [currency, b[p.id] ?? 0]).filter(([, cents]) => cents !== 0) }))
+    .sort((a, b) => size(b.nets) - size(a.nets) || a.name.localeCompare(b.name))
+  const sums = balances
+    .map(([currency, b]) => {
+      const all = Object.values(b)
+      return { currency, owed: all.reduce((s, c) => s + Math.max(c, 0), 0), owe: all.reduce((s, c) => s + Math.max(-c, 0), 0) }
+    })
+    .filter((x) => x.owed || x.owe)
+  const { currency, owed, owe } = sums[0] ?? { currency: state.currency, owed: 0, owe: 0 }
+  const others = sums.slice(1)
+  const money = makeFormatter(currency)
   const total = owed - owe
+  const overall = (cents: number, amount: string) => (cents === 0 ? 'You are all settled up' : cents > 0 ? `You get back ${amount}` : `You pay back ${amount}`)
   const [filter, setFilter] = useState<'all' | 'owed' | 'owe' | 'settled'>('all')
-  const shownFriends = friends.filter((f) => (filter === 'all' ? true : filter === 'owed' ? f.cents > 0 : filter === 'owe' ? f.cents < 0 : f.cents === 0))
-  const shownTotal = useCountUp('total', Math.abs(total))
-  const shownOwed = useCountUp('owed', owed)
-  const shownOwe = useCountUp('owe', owe)
+  const shownFriends = friends.filter((f) => (filter === 'all' ? true : filter === 'owed' ? f.nets.some(([, c]) => c > 0) : filter === 'owe' ? f.nets.some(([, c]) => c < 0) : f.nets.length === 0))
+  const shownTotal = useCountUp(`total-${currency}`, Math.abs(total))
+  const shownOwed = useCountUp(`owed-${currency}`, owed)
+  const shownOwe = useCountUp(`owe-${currency}`, owe)
 
   return (
     <>
       <section className="hero">
         <p className="hero-label">Overall</p>
         <p className="hero-total">
-          {total === 0 ? 'You are all settled up' : total > 0 ? `You get back ${money(shownTotal)}` : `You pay back ${money(shownTotal)}`}
+          {total === 0 && owed > 0 ? 'What you owe and are owed cancels out' : overall(total, money(shownTotal))}
         </p>
+        {others.map((x) => (
+          <p key={x.currency} className="hero-other">
+            {overall(x.owed - x.owe, makeFormatter(x.currency)(Math.abs(x.owed - x.owe)))}
+          </p>
+        ))}
         <div className="hero-split">
           <div>
             <span>You are owed</span>
@@ -825,7 +968,7 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
               <button className="row row-btn" onClick={() => onOpen(f.id)}>
                 <Avatar name={f.name} />
                 <span className="row-main">{f.name}</span>
-                <Balance cents={f.cents} money={money} />
+                <Balances nets={f.nets} />
               </button>
             </li>
           ))}
@@ -876,7 +1019,6 @@ function FriendForm({
 
 function FriendView({
   state,
-  money,
   nameOf,
   personId,
   onOpenGroup,
@@ -888,6 +1030,9 @@ function FriendView({
   onInvite,
   onRename,
   onRemove,
+  keepFriend,
+  currencyIn,
+  moneyIn,
   signedIn,
 }: ViewCtx & {
   onRename: () => void
@@ -897,7 +1042,9 @@ function FriendView({
   onOpenEntry: (e: Entry) => void
   onSettle: (g: Group, t: Transfer) => void
   onSettleAll: (open: { group: Group; transfer: Transfer }[]) => void
-  onRemind: (cents: number) => void
+  onRemind: (amount: string) => void
+  /** They are in a deleted group that can still be restored. */
+  keepFriend: boolean
   onInvite: () => void
   onRemove: () => void
   signedIn: boolean
@@ -909,18 +1056,21 @@ function FriendView({
     )
     return { group, transfer, cents: transfer ? (transfer.to === ME ? transfer.amount : -transfer.amount) : 0 }
   })
-  const total = rows.reduce((s, r) => s + r.cents, 0)
+  const totals = new Map<string, number>()
+  for (const r of rows) totals.set(currencyIn(r.group.id), (totals.get(currencyIn(r.group.id)) ?? 0) + r.cents)
+  const nets = [...totals].filter(([, cents]) => cents !== 0)
+  const owedToMe = nets.filter(([, cents]) => cents > 0).map(([currency, cents]) => makeFormatter(currency)(cents))
   const open = rows.filter((r) => r.transfer)
   const direct = shared.find((g) => g.direct)
   const directEntries = direct ? state.entries.filter((e) => e.groupId === direct.id) : []
-  const removable = shared.every((g) => g.direct) && directEntries.length === 0
+  const removable = !keepFriend && shared.every((g) => g.direct) && directEntries.length === 0
   const person = state.people.find((p) => p.id === personId)
 
   return (
     <>
       <section className="card">
         <p className="friend-total">
-          <Balance cents={total} money={money} />
+          <Balances nets={nets} />
         </p>
         {open.length > 0 && (
           <ul className="list plain">
@@ -934,7 +1084,7 @@ function FriendView({
                     {group.name}
                   </button>
                 )}
-                <Balance cents={cents} money={money} />
+                <Balance cents={cents} money={moneyIn(group.id)} />
                 <button className="btn small ghost" onClick={() => onSettle(group, transfer!)}>
                   Settle
                 </button>
@@ -948,8 +1098,8 @@ function FriendView({
         <button className="btn" onClick={onAddExpense}>
           + Add expense
         </button>
-        {total > 0 && (
-          <button className="btn ghost" onClick={() => onRemind(total)}>
+        {owedToMe.length > 0 && (
+          <button className="btn ghost" onClick={() => onRemind(owedToMe.join(' and '))}>
             Remind
           </button>
         )}
@@ -981,7 +1131,7 @@ function FriendView({
       {directEntries.length === 0 ? (
         <Empty text="No one-to-one expenses yet. Expenses you share in groups show up in each group." />
       ) : (
-        <EntryList entries={directEntries} state={state} money={money} nameOf={nameOf} onClick={onOpenEntry} />
+        <EntryList entries={directEntries} state={state} money={String} nameOf={nameOf} onClick={onOpenEntry} />
       )}
 
       {person && !person.linked && (person.mine || !signedIn) && (
@@ -998,7 +1148,7 @@ function FriendView({
   )
 }
 
-function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string) => void; onNew: () => void }) {
+function Groups({ state, moneyIn, onOpen, onNew }: ViewCtx & { onOpen: (id: string) => void; onNew: () => void }) {
   const all = state.groups.filter((g) => !g.direct)
   const isSettled = (g: Group) => state.entries.some((e) => e.groupId === g.id) && groupTransfers(state.entries, g.id, g.simplify !== false).length === 0
   const groups = all.filter((g) => !isSettled(g))
@@ -1014,7 +1164,7 @@ function Groups({ state, money, onOpen, onNew }: ViewCtx & { onOpen: (id: string
             {g.name}
             <small>{g.memberIds.length} members</small>
           </span>
-          <Balance cents={net} money={money} self />
+          <Balance cents={net} money={moneyIn(g.id)} self />
         </button>
       </li>
     )
@@ -1067,13 +1217,17 @@ const byMonth = (entries: Entry[]) => {
 function EntryList({
   entries,
   state,
-  money,
   nameOf,
   onClick,
   labelFor,
 }: Ctx & { entries: Entry[]; onClick: (e: Entry) => void; labelFor?: (e: Entry) => string | undefined }) {
   const [query, setQuery] = useState('')
-  const { remove, edit, unseen } = useContext(Actions)
+  const { remove, edit, unseen, moneyIn } = useContext(Actions)
+  // A sum only means something when everything picked is in one currency.
+  const chosenSum = () => {
+    const texts = new Set(chosen.map((e) => moneyIn(e.groupId)(0)))
+    return texts.size === 1 ? moneyIn(chosen[0].groupId)(chosen.reduce((sum, e) => sum + e.amount, 0)) : 'Different currencies'
+  }
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.map((id) => entries.find((e) => e.id === id)).filter((e): e is Entry => !!e)
   const [selectMode, setSelectMode] = useState(false)
@@ -1128,7 +1282,7 @@ function EntryList({
                   key={e.id}
                   entry={e}
                   state={state}
-                  money={money}
+                  money={moneyIn(e.groupId)}
                   nameOf={nameOf}
                   label={labelFor?.(e)}
                   picking={picking}
@@ -1161,7 +1315,7 @@ function EntryList({
             </span>
             <span className="row-main" role="status">
               {chosen.length ? `${chosen.length} selected` : 'Tap to select'}
-              {chosen.length > 0 && <small>{money(chosen.reduce((sum, e) => sum + e.amount, 0))}</small>}
+              {chosen.length > 0 && <small>{chosenSum()}</small>}
             </span>
             <button className="btn small ghost" onClick={stopPicking}>
               Cancel
@@ -1535,16 +1689,22 @@ function Filters<T extends string>({ value, onChange, options }: { value: T; onC
 const DONUT = ['var(--primary)', '#f0457a', '#ffb020', '#12a37f', '#8b6cf6']
 
 /** What I spent (my share of expenses) over the last six months, plus where this month's money went. */
-function Insights({ state, money }: Ctx) {
-  const months = monthlyShare(state.entries, ME, today())
+function Insights({ state, money, currencyIn }: ViewCtx) {
+  const mine = state.entries.filter((e) => currencyIn(e.groupId) === state.currency)
+  const months = monthlyShare(mine, ME, today())
   const max = Math.max(...months.map((m) => m.cents), 1)
   const current = months.at(-1)!
   const previous = months.at(-2)!
   const shown = useCountUp('month-spend', current.cents)
-  const change = previous.cents > 0 ? Math.round(((current.cents - previous.cents) / previous.cents) * 100) : null
+  // Compare like with like: last month only up to the same day.
+  const day = today().slice(8)
+  const spent = (month: string) => mine.reduce((s, e) => (e.kind === 'expense' && e.date.startsWith(month) && e.date.slice(8) <= day ? s + (e.splits[ME] ?? 0) : s), 0)
+  const before = spent(previous.month)
+  const change = before > 0 ? Math.round(((spent(current.month) - before) / before) * 100) : null
+  const elsewhere = state.entries.filter((e) => e.kind === 'expense' && e.date.startsWith(current.month) && e.splits[ME] && currencyIn(e.groupId) !== state.currency).length
 
   const byCategory = new Map<string, number>()
-  for (const e of state.entries)
+  for (const e of mine)
     if (e.kind === 'expense' && e.date.slice(0, 7) === current.month && e.splits[ME])
       byCategory.set(e.category ?? '🧾', (byCategory.get(e.category ?? '🧾') ?? 0) + e.splits[ME])
   const sorted = [...byCategory].sort((a, b) => b[1] - a[1])
@@ -1566,10 +1726,15 @@ function Insights({ state, money }: Ctx) {
         {money(shown)}
         {change !== null && change !== 0 && (
           <span className={change > 0 ? 'trend neg' : 'trend pos'}>
-            {change > 0 ? '▲' : '▼'} {Math.abs(change)}% vs last month
+            {change > 0 ? '▲' : '▼'} {Math.abs(change)}% vs {shortDate(`${previous.month}-01`)} to {Number(day)}
           </span>
         )}
       </p>
+      {elsewhere > 0 && (
+        <p className="muted hint">
+          Not counted: {elsewhere} {elsewhere === 1 ? 'expense' : 'expenses'} in other currencies.
+        </p>
+      )}
       {!!state.budget && (
         <div className="budget">
           <div className="bar">
@@ -1613,7 +1778,8 @@ function Insights({ state, money }: Ctx) {
   )
 }
 
-function Activity({ state, money, nameOf, groupLabel, onOpen, onReport }: ViewCtx & { onOpen: (e: Entry) => void; onReport: () => void }) {
+function Activity({ onOpen, onReport, ...ctx }: ViewCtx & { onOpen: (e: Entry) => void; onReport: () => void }) {
+  const { state, money, nameOf, groupLabel } = ctx
   const [kind, setKind] = useState<'all' | 'expense' | 'payment'>('all')
   const label = (e: Entry) => {
     const g = state.groups.find((x) => x.id === e.groupId)
@@ -1623,10 +1789,10 @@ function Activity({ state, money, nameOf, groupLabel, onOpen, onReport }: ViewCt
   return (
     <>
       {state.entries.length === 0 ? (
-        <Empty text="Nothing here yet. Expenses and payments will show up as you add them." />
+        <Empty text="Nothing here yet. Tap + to add your first expense." />
       ) : (
         <>
-          <Insights state={state} money={money} nameOf={nameOf} />
+          <Insights {...ctx} />
           <button className="btn ghost wide" onClick={onReport}>
             Spending report
           </button>
@@ -1669,6 +1835,12 @@ function ReceiptPhoto({ path, signedIn }: { path: string; signedIn: boolean }) {
       <img className="receipt-photo" src={url} alt="Receipt" />
     </a>
   )
+}
+
+interface JoinProps {
+  busy: boolean
+  error: string
+  start: (code: string) => Promise<void>
 }
 
 /** One expense: who paid, what each person owes, its receipt and comments, and the actions on it. */
@@ -1831,26 +2003,36 @@ function ExpenseDetail({
 
 function Account({
   state,
+  stored,
+  join,
   setState,
   notify,
   cloud,
-  money,
+  moneyIn,
   groupLabel,
   onSetPin,
   updates,
 }: {
   state: AppState
   setState: (f: (s: AppState) => AppState) => void
-  notify: (text: string, undoTo?: AppState) => void
+  notify: (text: string, undo?: Toast['undo']) => void
   cloud: Cloud
-  money: Ctx['money']
+  moneyIn: ViewCtx['moneyIn']
+  /** Everything on the phone, deleted groups included. */
+  stored: AppState
+  join: JoinProps
   groupLabel: (g: Group) => string
   onSetPin: () => void
   updates: ReturnType<typeof useUpdate>
 }) {
   const trash = (state.trash ?? []).filter((t) => t.at >= daysAgo(30))
+  const deletedGroups = stored.groups.filter((g) => g.deletedAt && g.deletedAt >= daysAgo(30))
+  const savedName = state.people.find((p) => p.id === ME)?.name ?? ''
+  const [nameDraft, setNameDraft] = useState<string | null>(null)
+  const [budgetText, setBudgetText] = useState(state.budget ? String(state.budget / 100) : '')
+  const badBudget = budgetText.trim() !== '' && !parseCents(budgetText)
   const restoreEntry = (entry: Entry) => {
-    if (!state.groups.some((g) => g.id === entry.groupId)) return notify('That group no longer exists, so this cannot be restored')
+    if (!state.groups.some((g) => g.id === entry.groupId)) return notify('Restore its group first, or it has been deleted for good')
     transition('swap', () =>
       setState((s) => ({
         ...s,
@@ -1863,7 +2045,7 @@ function Account({
   const fileRef = useRef<HTMLInputElement>(null)
 
   const backup = async () => {
-    const result = await exportFile(`splitfriend-backup-${today()}.json`, JSON.stringify(state, null, 2), 'application/json')
+    const result = await exportFile(`splitfriend-backup-${today()}.json`, JSON.stringify({ ...stored, account: undefined, pin: undefined }, null, 2), 'application/json')
     if (result === 'saved') notify('Backup downloaded')
     if (result === 'copied') notify('Backup copied to clipboard')
   }
@@ -1872,8 +2054,8 @@ function Account({
       const data: unknown = JSON.parse(await file.text())
       if (!isBackup(data)) throw new Error('not a backup')
       if (!confirm('Replace everything in the app with this backup?')) return
-      setState(() => ({ ...emptyState(data.currency), ...data, onboarded: true }))
-      notify('Backup restored', state)
+      setState((s) => ({ ...emptyState(data.currency), ...data, onboarded: true, account: undefined, pin: s.pin }))
+      notify('Backup restored', () => stored)
     } catch {
       notify('That file is not a Splitfriend backup')
     }
@@ -1886,23 +2068,33 @@ function Account({
         <label className="field">
           Your name
           <input
-            value={state.people.find((p) => p.id === ME)?.name ?? ''}
-            onChange={(e) =>
-              setState((s) => ({
-                ...s,
-                people: s.people.map((p) => (p.id === ME ? { ...p, name: e.target.value || 'You' } : p)),
-              }))
-            }
+            value={nameDraft ?? savedName}
+            maxLength={80}
+            onChange={(e) => {
+              const name = e.target.value
+              setNameDraft(name)
+              if (name.trim()) setState((s) => ({ ...s, people: s.people.map((p) => (p.id === ME ? { ...p, name: name.trim() } : p)) }))
+            }}
+            onBlur={() => setNameDraft(null)}
           />
         </label>
         <label className="field">
           Currency
-          <select value={state.currency} onChange={(e) => setState((s) => ({ ...s, currency: e.target.value }))}>
+          <select
+            value={state.currency}
+            onChange={(e) => {
+              const currency = e.target.value
+              setState((s) => ({ ...s, currency, budget: undefined }))
+              setBudgetText('')
+              notify(state.budget ? `Now ${currency}. Set your budget again in ${currency}.` : `New groups will use ${currency}`)
+            }}
+          >
             {CURRENCIES.map((c) => (
               <option key={c}>{c}</option>
             ))}
           </select>
         </label>
+        <p className="muted hint">For new groups and your spending totals. Each group keeps its own currency.</p>
         <p className="field-label">Appearance</p>
         <div className="segments three" role="radiogroup" aria-label="Appearance">
           {(
@@ -1940,14 +2132,23 @@ function Account({
           <input
             inputMode="decimal"
             placeholder="No budget"
-            defaultValue={state.budget ? String(state.budget / 100) : ''}
+            value={budgetText}
+            aria-invalid={badBudget || undefined}
             onChange={(e) => {
-              const value = Math.round(Number(e.target.value) * 100)
-              setState((s) => ({ ...s, budget: Number.isFinite(value) && value > 0 ? value : undefined }))
+              setBudgetText(e.target.value)
+              const value = parseCents(e.target.value)
+              // Something unreadable keeps the last good budget; only an empty box removes it.
+              if (value || !e.target.value.trim()) setState((s) => ({ ...s, budget: value || undefined }))
             }}
           />
         </label>
-        <p className="muted hint">Your share of expenses each month is measured against this on the Activity tab.</p>
+        {badBudget ? (
+          <p className="error" role="alert">
+            Enter an amount such as 50,000{state.budget ? `. Your budget is still ${makeFormatter(state.currency)(state.budget)}.` : '.'}
+          </p>
+        ) : (
+          <p className="muted hint">Your share of expenses each month is measured against this on the Activity tab.</p>
+        )}
         <p className="field-label">App lock</p>
         {state.pin ? (
           <>
@@ -1978,12 +2179,30 @@ function Account({
         )}
       </section>
 
-      {trash.length > 0 && (
+      {trash.length + deletedGroups.length > 0 && (
         <>
           <h2>Recently deleted</h2>
           <section className="card">
-            <p className="muted hint">Deleted on this phone in the last 30 days.</p>
+            <p className="muted hint">Kept for 30 days. Restoring a group brings it back for everyone in it.</p>
             <ul className="list plain">
+              {deletedGroups.map((g) => (
+                <li key={g.id} className="row">
+                  <span className="group-emoji">{g.emoji}</span>
+                  <span className="row-main">
+                    {g.name}
+                    <small>Group · deleted {shortDate(g.deletedAt!)}</small>
+                  </span>
+                  <button
+                    className="btn small ghost"
+                    onClick={() => {
+                      transition('swap', () => setState((s) => ({ ...s, groups: s.groups.map((x) => (x.id === g.id ? { ...x, deletedAt: undefined } : x)) })))
+                      notify('Group restored')
+                    }}
+                  >
+                    Restore
+                  </button>
+                </li>
+              ))}
               {trash.slice(0, 20).map(({ entry }) => {
                 const group = state.groups.find((g) => g.id === entry.groupId)
                 return (
@@ -1992,7 +2211,7 @@ function Account({
                     <span className="row-main">
                       {entry.kind === 'payment' ? 'Payment' : entry.description}
                       <small>
-                        {money(entry.amount)} · {shortDate(entry.date)}
+                        {moneyIn(entry.groupId)(entry.amount)} · {shortDate(entry.date)}
                         {group ? ` · ${groupLabel(group)}` : ''}
                       </small>
                     </span>
@@ -2003,15 +2222,17 @@ function Account({
                 )
               })}
             </ul>
-            <HoldButton className="link danger-text" onConfirm={() => setState((s) => ({ ...s, trash: [] }))}>
-              Hold to empty
-            </HoldButton>
+            {trash.length > 0 && (
+              <HoldButton className="link danger-text" onConfirm={() => setState((s) => ({ ...s, trash: [] }))}>
+                Hold to erase deleted expenses
+              </HoldButton>
+            )}
           </section>
         </>
       )}
 
       <h2>Sync with friends</h2>
-      <SyncCard cloud={cloud} notify={notify} />
+      <SyncCard cloud={cloud} notify={notify} join={join} />
 
       <h2>App updates</h2>
       <section className="card">
@@ -2078,7 +2299,7 @@ function Account({
         <input
           ref={fileRef}
           type="file"
-          accept="application/json,.json"
+          accept="application/json,.json,text/plain,application/octet-stream"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0]
@@ -2091,7 +2312,7 @@ function Account({
             className="link danger-text"
             onConfirm={() => {
               setState((s) => ({ ...emptyState(s.currency, s.people.find((p) => p.id === ME)?.name), theme: s.theme, pin: s.pin, budget: s.budget }))
-              notify('All data cleared', state)
+              notify('All data cleared', () => stored)
             }}
           >
             Hold to clear all data
@@ -2102,7 +2323,7 @@ function Account({
   )
 }
 
-function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => void }) {
+function SyncCard({ cloud, notify, join }: { cloud: Cloud; notify: (text: string) => void; join: JoinProps }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
@@ -2112,21 +2333,16 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
   const [proof, setProof] = useState('')
   const [upgrade, setUpgrade] = useState<'off' | 'request' | 'finish'>('off')
 
-  // A code typed before sync existed is used as soon as this phone is online as a guest.
-  const [joinAfterSync, setJoinAfterSync] = useState(false)
-  useEffect(() => {
-    if (!joinAfterSync || !cloud.signedIn || cloud.loading) return
-    setJoinAfterSync(false)
-    setBusy(true)
-    void cloud.redeem(code).then((problem) => {
-      setBusy(false)
-      if (problem) return setMessage({ text: problem, error: true })
-      setCode('')
-      notify('Joined! Shared groups and expenses are now on this phone.')
-    })
-    // runs once per join; the code and helpers are read as they are at that moment
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [joinAfterSync, cloud.signedIn, cloud.loading])
+  const joinWithCode = (e: FormEvent) => {
+    e.preventDefault()
+    setMessage(null)
+    if (code.trim()) void join.start(code.trim())
+  }
+  const joinError = join.error && (
+    <p className="error" role="alert">
+      {join.error}
+    </p>
+  )
 
   const run = async (action: () => Promise<string | null>, done?: () => void) => {
     setBusy(true)
@@ -2222,22 +2438,19 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
       <>
       <form
         className="card"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!code.trim()) return
-          void run(cloud.startGuest, () => setJoinAfterSync(true))
-        }}
+        onSubmit={joinWithCode}
       >
         <p className="muted">No account needed: enter a friend's invite code to share expenses with them straight away.</p>
         <label className="field">
           Invite code
           <span className="add-person">
             <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" aria-label="Invite code" />
-            <button className="btn small" type="submit" disabled={busy} aria-busy={busy}>
+            <button className="btn small" type="submit" disabled={join.busy} aria-busy={join.busy}>
               Join
             </button>
           </span>
         </label>
+        {joinError}
         <p className="muted hint">To invite someone yourself, open a friend and tap Invite.</p>
       </form>
       <form
@@ -2300,27 +2513,18 @@ function SyncCard({ cloud, notify }: { cloud: Cloud; notify: (text: string) => v
         </span>
       </p>
       <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!code.trim()) return
-          void run(
-            () => cloud.redeem(code),
-            () => {
-              setCode('')
-              notify('Joined! Shared groups and expenses are now on this phone.')
-            },
-          )
-        }}
+        onSubmit={joinWithCode}
       >
         <label className="field">
           Got an invite code from a friend?
           <span className="add-person">
             <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. ABCD2345" aria-label="Invite code" />
-            <button className="btn small ghost" type="submit" disabled={busy} aria-busy={busy}>
+            <button className="btn small ghost" type="submit" disabled={join.busy} aria-busy={join.busy}>
               Join
             </button>
           </span>
         </label>
+        {joinError}
       </form>
       {cloud.guest && upgrade === 'off' && (
         <>
@@ -2509,7 +2713,7 @@ function Lock({ hash, onOpen, onReset, signedIn }: { hash: string; onOpen: () =>
 /** Find a friend, a group or an expense from anywhere in the app. */
 function Search({
   state,
-  money,
+  moneyIn,
   nameOf,
   groupLabel,
   onClose,
@@ -2583,7 +2787,7 @@ function Search({
                         {group ? ` · ${groupLabel(group)}` : ''}
                       </small>
                     </span>
-                    <b>{money(e.amount)}</b>
+                    <b>{moneyIn(e.groupId)(e.amount)}</b>
                   </button>
                 </li>
               )
@@ -2598,7 +2802,7 @@ function Search({
 type Range = 'month' | 'last' | 'year' | 'all'
 
 /** My spending over a chosen period: totals, where it went and with whom, plus a spreadsheet export. */
-function Report({ state, money, nameOf, groupLabel, onClose, onExport }: ViewCtx & { onClose: () => void; onExport: (name: string, csv: string) => void }) {
+function Report({ state, money, nameOf, groupLabel, currencyIn, onClose, onExport }: ViewCtx & { onClose: () => void; onExport: (name: string, csv: string) => void }) {
   const [range, setRange] = useState<Range>('month')
   const now = today()
   const lastMonth = (() => {
@@ -2609,8 +2813,10 @@ function Report({ state, money, nameOf, groupLabel, onClose, onExport }: ViewCtx
   const inRange = (date: string) =>
     range === 'all' ? true : range === 'year' ? date.slice(0, 4) === now.slice(0, 4) : date.slice(0, 7) === (range === 'month' ? now.slice(0, 7) : lastMonth)
   const mine = state.entries
+    .filter((e) => currencyIn(e.groupId) === state.currency)
     .filter((e) => e.kind === 'expense' && inRange(e.date) && ((e.splits[ME] ?? 0) > 0 || (paidShares(e)[ME] ?? 0) > 0))
     .sort((a, b) => b.date.localeCompare(a.date))
+  const mixed = state.groups.some((g) => currencyIn(g.id) !== state.currency)
   const share = mine.reduce((s, e) => s + (e.splits[ME] ?? 0), 0)
   const paid = mine.reduce((s, e) => s + (paidShares(e)[ME] ?? 0), 0)
   const tally = (key: (e: Entry) => string) => {
@@ -2653,6 +2859,7 @@ function Report({ state, money, nameOf, groupLabel, onClose, onExport }: ViewCtx
           ['all', 'All time'],
         ]}
       />
+      {mixed && <p className="muted hint">Expenses in {state.currency} only. Change your currency in Account to see another.</p>}
       {mine.length === 0 ? (
         <Empty text="No expenses in this period." />
       ) : (

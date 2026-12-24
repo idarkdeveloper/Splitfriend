@@ -45,7 +45,7 @@ async function fetchAll<T>(table: string, columns: string, order: string): Promi
 async function fetchRows(): Promise<Rows> {
   const [people, groups, members, entries] = await Promise.all([
     fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code', 'created_at'),
-    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code', 'created_at'),
+    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code,currency,deleted_at,created_by', 'created_at'),
     fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
@@ -137,7 +137,16 @@ export interface Cloud {
   requestReset: (email: string) => Promise<string | null>
   /** Finish a reset with the 6-digit code, or the link, from that email. Logs the user in on success. */
   resetPassword: (email: string, codeOrLink: string, password: string) => Promise<string | null>
-  redeem: (code: string) => Promise<string | null>
+  /**
+   * Use an invite code. Resolves to null when it worked, an error message, or, for a group whose members
+   * were added by name, the names to choose from. Call again with the chosen id, or null for none of them.
+   */
+  redeem: (code: string, as?: string | null) => Promise<string | null | JoinChoice>
+}
+
+export interface JoinChoice {
+  name: string
+  people: { id: string; name: string }[]
 }
 
 /**
@@ -158,6 +167,8 @@ export function useCloud(
   const started = useRef<string | null>(null)
   const running = useRef(false)
   const queued = useRef<boolean | null>(null)
+  /** Set while a phone with no groups joins its first: it takes over that group's currency. */
+  const adoptCurrency = useRef(false)
 
   const setSnapshot = (rows: Rows | null) => {
     snapshot.current = rows
@@ -190,12 +201,15 @@ export function useCloud(
         if (!isEmptyDiff(pending())) queued.current = true // edited while fetching: push that first
         else if (!isEmptyDiff(diffRows(snapshot.current!, rows))) {
           setSnapshot(rows)
+          const adopt = adoptCurrency.current
+          adoptCurrency.current = false
           // Entries that arrive from other phones are remembered as unseen until the Activity tab is opened.
           setState((s) => {
             const next = toLocal(rows, uid)
             const had = new Set(s.entries.map((e) => e.id))
             const fresh = next.entries.filter((e) => !had.has(e.id)).map((e) => e.id)
-            return { ...s, ...next, ...(fresh.length ? { unseen: [...(s.unseen ?? []), ...fresh].slice(-200) } : {}) }
+            const currency = (adopt && next.groups.find((g) => g.currency)?.currency) || s.currency
+            return { ...s, ...next, currency, ...(fresh.length ? { unseen: [...(s.unseen ?? []), ...fresh].slice(-200) } : {}) }
           })
         }
       }
@@ -268,7 +282,8 @@ export function useCloud(
       const local = account ? { people: [], groups: [], entries: [] } : remapLocalIds(s)
       setSnapshot(rows)
       started.current = user.id
-      setState((cur) => ({ ...cur, ...mergeLocal(toLocal(rows, user.id), local), account: { uid: user.id, email: user.email } }))
+      const theirs = local.groups.length ? undefined : rows.groups.find((g) => g.currency)?.currency
+      setState((cur) => ({ ...cur, ...(theirs ? { currency: theirs } : {}), ...mergeLocal(toLocal(rows, user.id), local), account: { uid: user.id, email: user.email } }))
     }
     start()
       .catch(() => !cancelled && setStatus('offline'))
@@ -350,15 +365,23 @@ export function useCloud(
       if (verified.error) return 'That code or link is wrong or has expired. Request a new reset email and try again.'
       return (await supabase.auth.updateUser({ password })).error?.message ?? null
     },
-    redeem: async (code) => {
+    redeem: async (code, as) => {
+      const offline = 'Could not reach the server. Check your connection.'
+      const problem = (e: { code?: string; message: string }) => (e.code ? e.message : offline)
       // A code is either for one friend's place in your groups, or for a whole group.
-      let { error } = await supabase.rpc('redeem_invite', { code })
-      if (error?.code) {
-        const group = await supabase.rpc('join_group', { code })
-        if (!group.error) error = null
-        else if (!group.error.code) error = group.error
+      const personal = as === undefined ? await supabase.rpc('redeem_invite', { code }) : null
+      if (personal?.error && !personal.error.code) return offline
+      if (!personal || personal.error) {
+        if (as === undefined) {
+          const { data, error } = await supabase.rpc('group_invite', { code })
+          if (error) return problem(error)
+          const invite = data as JoinChoice & { member: boolean }
+          if (!invite.member && invite.people.length) return { name: invite.name, people: invite.people }
+        }
+        const { error } = await supabase.rpc('join_group_as', { code, person: as ?? null })
+        if (error) return problem(error)
       }
-      if (error) return error.code ? error.message : 'Could not reach the server. Check your connection.'
+      adoptCurrency.current = stateRef.current.groups.length === 0
       await sync(true)
       return null
     },
