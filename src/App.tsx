@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
 import { advanceRepeats, balancesWith, csvCell, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, toCsv, type Entry, type Transfer } from './lib/money'
@@ -318,7 +318,7 @@ export default function App() {
         </svg>
       </div>
 
-      <main className="page" ref={pageRef}>
+      <main className="page" ref={pageRef} tabIndex={-1}>
         {updates.update && onTabs && tab !== 'account' && laterVersion !== updates.update.version && (
           <section className="card update-card" role="status">
             <span className="row-main">
@@ -450,16 +450,6 @@ export default function App() {
         )}
       </main>
 
-      {onTabs && tab !== 'account' && (
-        <button
-          className="fab"
-          aria-label="Add expense"
-          onClick={() => (choices > 0 ? setModal({ type: 'pick' }) : notify('Add a friend or a group first'))}
-        >
-          <IconPlus />
-        </button>
-      )}
-
       {onTabs && (
         <nav className="tabs">
           {(
@@ -470,7 +460,13 @@ export default function App() {
               ['account', IconAccount, 'Account'],
             ] as const
           ).map(([id, TabIcon, label]) => (
-            <button key={id} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => tab !== id && navigate('tab', () => setTab(id))}>
+            <Fragment key={id}>
+            {id === 'activity' && (
+              <button className="fab" aria-label="Add expense" onClick={() => (choices > 0 ? setModal({ type: 'pick' }) : notify('Add a friend or a group first'))}>
+                <IconPlus />
+              </button>
+            )}
+            <button className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => tab !== id && navigate('tab', () => setTab(id))}>
               <span className="tab-icon">
                 <TabIcon />
                 {id === 'activity' && unseen.size > 0 && (
@@ -481,6 +477,7 @@ export default function App() {
               </span>
               {label}
             </button>
+            </Fragment>
           ))}
         </nav>
       )}
@@ -785,7 +782,7 @@ function Friends({ state, money, onOpen, onAdd }: ViewCtx & { onOpen: (id: strin
       <section className="hero">
         <p className="hero-label">Overall</p>
         <p className="hero-total">
-          {total === 0 ? 'You are all settled up' : total > 0 ? `You are owed ${money(shownTotal)}` : `You owe ${money(shownTotal)}`}
+          {total === 0 ? 'You are all settled up' : total > 0 ? `You get back ${money(shownTotal)}` : `You pay back ${money(shownTotal)}`}
         </p>
         <div className="hero-split">
           <div>
@@ -1079,7 +1076,12 @@ function EntryList({
   const { remove, edit, unseen } = useContext(Actions)
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.map((id) => entries.find((e) => e.id === id)).filter((e): e is Entry => !!e)
-  const picking = chosen.length > 0
+  const [selectMode, setSelectMode] = useState(false)
+  const picking = selectMode || chosen.length > 0
+  const stopPicking = () => {
+    setPicked([])
+    setSelectMode(false)
+  }
   const toggle = (id: string) => setPicked((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
   useEffect(() => {
     document.documentElement.classList.toggle('selecting', picking)
@@ -1097,15 +1099,22 @@ function EntryList({
     : sorted
   return (
     <>
-      {entries.length > 3 && (
-        <input
-          className="search"
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search expenses"
-          aria-label="Search expenses"
-        />
+      {entries.length > 1 && (
+        <div className="list-tools">
+          {entries.length > 3 && (
+            <input
+              className="search"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search expenses"
+              aria-label="Search expenses"
+            />
+          )}
+          <button className="btn small ghost" onClick={() => (picking ? stopPicking() : setSelectMode(true))}>
+            {picking ? 'Done' : 'Select'}
+          </button>
+        </div>
       )}
       {shown.length === 0 ? (
         <Empty text={`Nothing matches “${query}”.`} />
@@ -1144,22 +1153,25 @@ function EntryList({
                   {e.kind === 'payment' ? '💸' : (e.category ?? '🧾')}
                 </span>
               ))}
-              <b key={chosen.length} className="stack-count">
-                {chosen.length}
-              </b>
+              {chosen.length > 0 && (
+                <b key={chosen.length} className="stack-count">
+                  {chosen.length}
+                </b>
+              )}
             </span>
-            <span className="row-main">
-              {chosen.length} selected
-              <small>{money(chosen.reduce((sum, e) => sum + e.amount, 0))}</small>
+            <span className="row-main" role="status">
+              {chosen.length ? `${chosen.length} selected` : 'Tap to select'}
+              {chosen.length > 0 && <small>{money(chosen.reduce((sum, e) => sum + e.amount, 0))}</small>}
             </span>
-            <button className="btn small ghost" onClick={() => setPicked([])}>
+            <button className="btn small ghost" onClick={stopPicking}>
               Cancel
             </button>
             <button
               className="btn small danger"
+              disabled={chosen.length === 0}
               onClick={() => {
                 remove(picked)
-                setPicked([])
+                stopPicking()
               }}
             >
               Delete
@@ -1273,7 +1285,7 @@ function GroupView({
   onShare: (title: string, text: string) => void
   onExport: () => void
 }) {
-  const [section, setSection] = useState<'expenses' | 'totals'>('expenses')
+  const [section, setSection] = useState<'expenses' | 'totals' | 'details'>('expenses')
   const [noteDraft, setNoteDraft] = useState<string | null>(null)
   const entries = state.entries.filter((e) => e.groupId === group.id)
   const transfers = groupTransfers(state.entries, group.id, group.simplify !== false)
@@ -1317,6 +1329,29 @@ function GroupView({
             ))}
           </ul>
         )}
+      </section>
+
+      <div className="actions">
+        <button className="btn" onClick={onAddExpense}>
+          + Add expense
+        </button>
+        <button className="btn ghost" onClick={() => onSettle()}>
+          Settle up
+        </button>
+      </div>
+
+      <div className="segments three wide" role="tablist">
+        {(['expenses', 'totals', 'details'] as const).map((s) => (
+          <button key={s} role="tab" aria-selected={section === s} className={section === s ? 'active' : ''} onClick={() => setSection(s)}>
+            {s === 'expenses' ? 'Expenses' : s === 'totals' ? 'Totals' : 'Details'}
+          </button>
+        ))}
+      </div>
+
+      {section === 'details' ? (
+        <>
+          <section className="card">
+            <h2 className="flush">Members</h2>
         {group.memberIds.length > 2 && (
           <label className="switch">
             <input type="checkbox" checked={group.simplify !== false} onChange={(e) => onSimplify(e.target.checked)} />
@@ -1337,17 +1372,7 @@ function GroupView({
             </span>
           ))}
         </div>
-      </section>
-
-      <div className="actions">
-        <button className="btn" onClick={onAddExpense}>
-          + Add expense
-        </button>
-        <button className="btn ghost" onClick={() => onSettle()}>
-          Settle up
-        </button>
-      </div>
-
+          </section>
       <section className="card invite">
         <p className="muted">
           {group.inviteCode
@@ -1397,17 +1422,13 @@ function GroupView({
           </>
         )}
       </section>
-
-      <div className="segments" role="tablist">
-        {(['expenses', 'totals'] as const).map((s) => (
-          <button key={s} role="tab" aria-selected={section === s} className={section === s ? 'active' : ''} onClick={() => setSection(s)}>
-            {s === 'expenses' ? 'Expenses' : 'Totals'}
+        </>
+      ) : entries.length === 0 ? (
+        <Empty text="No expenses yet. Add the first one, or invite people to the group.">
+          <button className="btn small ghost" onClick={() => setSection('details')}>
+            Invite people
           </button>
-        ))}
-      </div>
-
-      {entries.length === 0 ? (
-        <Empty text="No expenses yet. Add the first one." />
+        </Empty>
       ) : section === 'expenses' ? (
         <EntryList entries={entries} state={state} money={money} nameOf={nameOf} onClick={onOpenEntry} />
       ) : (
@@ -1511,7 +1532,7 @@ function Filters<T extends string>({ value, onChange, options }: { value: T; onC
   )
 }
 
-const DONUT = ['#2456e6', '#f0457a', '#ffb020', '#12a37f', '#8b6cf6']
+const DONUT = ['var(--primary)', '#f0457a', '#ffb020', '#12a37f', '#8b6cf6']
 
 /** What I spent (my share of expenses) over the last six months, plus where this month's money went. */
 function Insights({ state, money }: Ctx) {

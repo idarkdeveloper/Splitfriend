@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
 import { computeSplit, evalAmount, itemSplit, parseCents, scaleSplit, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
-import { HoldButton } from './motion'
-import { CATEGORIES, CURRENCIES, GROUP_EMOJIS, ME, makeFormatter, today, uid, type AppState, type Group } from './store'
+import { HoldButton, reducedMotion } from './motion'
+import { CATEGORIES, categoryLabel, CURRENCIES, GROUP_EMOJIS, ME, makeFormatter, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
   state: AppState
@@ -22,8 +22,16 @@ export function Empty({ text, children }: { text: string; children?: ReactNode }
   )
 }
 
+/** What had focus before the first panel opened, so it can be given back when the last one closes. */
+let opener: HTMLElement | null = null
+
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const [closing, setClosing] = useState(false)
+  useState(() => {
+    const el = document.activeElement
+    // One panel replacing another (details, then edit) keeps the original opener.
+    if (el instanceof HTMLElement && !el.closest('.sheet')) opener = el
+  })
   const sheet = useRef<HTMLDivElement>(null)
   const dragFrom = useRef<number | null>(null)
 
@@ -34,6 +42,37 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
     setClosing(true)
     setTimeout(onClose, 190)
   }
+
+  // Keyboard and screen reader users stay inside the panel, can leave it with Escape, and land back where they were.
+  const closeRef = useRef(close)
+  closeRef.current = close
+  useEffect(() => {
+    const panel = sheet.current
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true })
+    const onKey = (e: KeyboardEvent) => {
+      if (!panel) return
+      if (e.key === 'Escape') return closeRef.current()
+      if (e.key !== 'Tab') return
+      const stops = [...panel.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea')].filter(
+        (el) => !el.hasAttribute('disabled') && el.offsetParent !== null,
+      )
+      if (!stops.length) return
+      const at = document.activeElement
+      const inside = panel.contains(at) && at !== panel
+      if (e.shiftKey ? !inside || at === stops[0] : !inside || at === stops[stops.length - 1]) {
+        e.preventDefault()
+        stops[e.shiftKey ? stops.length - 1 : 0].focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      if (document.querySelector('.sheet')) return
+      const back = opener?.isConnected ? opener : document.querySelector<HTMLElement>('main')
+      opener = null
+      back?.focus({ preventScroll: true })
+    }
+  }, [])
 
   // Pull the grabber down to dismiss, like a native bottom sheet.
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -56,7 +95,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
 
   return (
     <div className={closing ? 'overlay closing' : 'overlay'} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div ref={sheet} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={sheet} className="sheet" tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
         <div className="grabber-zone" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-hidden>
           <div className="grabber" />
         </div>
@@ -68,6 +107,44 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
         </div>
         {children}
       </div>
+    </div>
+  )
+}
+
+/**
+ * Form errors that point at the field to fix: it is scrolled into view, focused and marked,
+ * and the message clears as soon as anything in the form is changed.
+ */
+function useFormError() {
+  const form = useRef<HTMLFormElement>(null)
+  const [error, setError] = useState('')
+  const [bad, setBad] = useState('')
+  const fail = (field: string, message: string) => {
+    setBad(field)
+    setError(message)
+    const el = form.current?.querySelector<HTMLElement>(`[data-field="${field}"]`)
+    el?.focus({ preventScroll: true })
+    el?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  }
+  const clear = () => {
+    setBad('')
+    setError('')
+  }
+  /** Props for the input a `fail(name, …)` refers to. */
+  const field = (name: string) => ({ 'data-field': name, 'aria-invalid': bad === name || undefined, 'aria-describedby': bad === name ? 'form-error' : undefined })
+  return { form, error, fail, clear, field }
+}
+
+/** The save button and any error, kept in reach at the bottom of a long form. */
+function FormFoot({ error, children }: { error: string; children: ReactNode }) {
+  return (
+    <div className="form-foot">
+      {error && (
+        <p className="error" role="alert" id="form-error">
+          {error}
+        </p>
+      )}
+      <div className="actions">{children}</div>
     </div>
   )
 }
@@ -110,6 +187,7 @@ export function ExpenseForm({
   const [amount, setAmount] = useState(entry ? ((entry.fx?.amount ?? entry.amount) / 100).toFixed(2) : '')
   const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
   const editing = entry && !copy
+  const [allCats, setAllCats] = useState(false)
   const [date, setDate] = useState(editing ? entry.date : today())
   const [paidBy, setPaidBy] = useState(entry?.paidBy ?? ME)
   const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? 'equal')
@@ -150,16 +228,16 @@ export function ExpenseForm({
   const [receipt, setReceipt] = useState(editing ? entry.receipt : undefined)
   const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const { form, error, fail, clear, field } = useFormError()
 
   const pickPhoto = async (file?: File) => {
     if (!file) return
     try {
       const blob = await shrinkPhoto(file)
       setPhoto({ blob, url: URL.createObjectURL(blob) })
-      setError('')
+      clear()
     } catch {
-      setError('That photo could not be read. Try another one.')
+      fail('photo', 'That photo could not be read. Try another one.')
     }
   }
 
@@ -179,11 +257,11 @@ export function ExpenseForm({
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
     if (saving) return
-    if (!description.trim()) return setError('Add a description.')
-    if (!total || total <= 0) return setError('Enter an amount greater than zero.')
+    if (!description.trim()) return fail('description', 'Add a description.')
+    if (!total || total <= 0) return fail('amount', 'Enter an amount greater than zero.')
     const result = split(total)
-    if (!result.ok) return setError(result.error)
-    if (fxOn && !homeTotal) return setError('Enter the exchange rate.')
+    if (!result.ok) return fail('split', result.error)
+    if (fxOn && !homeTotal) return fail('rate', 'Enter the exchange rate.')
 
     // Several payers: every amount must be valid and together they must cover the bill exactly.
     let payers: Record<string, number> | undefined
@@ -194,24 +272,24 @@ export function ExpenseForm({
         const text = (paid[id] ?? '').trim()
         if (!text) continue
         const cents = parseCents(text)
-        if (cents === null) return setError(`Check the amount ${nameOf(id)} paid.`)
+        if (cents === null) return fail(`paid-${id}`, `Check the amount ${nameOf(id)} paid.`)
         if (cents > 0) amounts.push([id, cents])
       }
       const sum = amounts.reduce((a, [, c]) => a + c, 0)
-      if (sum !== total) return setError(`The amounts paid add up to ${show(sum)}, but the expense is ${show(total)}.`)
+      if (sum !== total) return fail(`paid-${group.memberIds[0]}`, `The amounts paid add up to ${show(sum)}, but the expense is ${show(total)}.`)
       mainPayer = [...amounts].sort((a, b) => b[1] - a[1])[0][0]
       if (amounts.length > 1) payers = Object.fromEntries(amounts)
     }
 
     let receiptPath = receipt
     if (photo) {
-      if (!upload) return setError('Log in under Account to attach receipt photos.')
+      if (!upload) return fail('photo', 'Log in under Account to attach receipt photos.')
       setSaving(true)
       try {
         receiptPath = await upload(photo.blob)
       } catch {
         setSaving(false)
-        return setError('The photo could not be uploaded. Check your connection and try again.')
+        return fail('photo', 'The photo could not be uploaded. Check your connection and try again.')
       }
     }
     onSave({
@@ -238,25 +316,32 @@ export function ExpenseForm({
 
   return (
     <Sheet title={editing ? 'Edit expense' : 'Add expense'} onClose={onClose}>
-      <form onSubmit={submit}>
-        <div className="emoji-row">
+      <form ref={form} onSubmit={submit} onInput={clear} noValidate>
+        <div className="cats-head">
+          <span className="field-label" id="cats-label">
+            Category: <b>{categoryLabel(category)}</b>
+          </span>
+          <button type="button" className="link small-link" aria-expanded={allCats} onClick={() => setAllCats((v) => !v)}>
+            {allCats ? 'Show fewer' : 'Show all'}
+          </button>
+        </div>
+        <div className={allCats ? 'cats open' : 'cats'} role="group" aria-labelledby="cats-label">
           {CATEGORIES.map((c) => (
             <button
               type="button"
               key={c.emoji}
-              title={c.label}
-              aria-label={c.label}
               aria-pressed={c.emoji === category}
               className={c.emoji === category ? 'active' : ''}
               onClick={() => setCategory(c.emoji)}
             >
-              {c.emoji}
+              <span aria-hidden>{c.emoji}</span>
+              {c.label}
             </button>
           ))}
         </div>
         <label className="field">
           Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus />
+          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus {...field('description')} />
         </label>
         <label className={`field amount-field${total && total > 0 ? ' ok' : amount.trim() && !/[+−×÷]\s*$/.test(amount) ? ' bad' : ''}`}>
           Amount{fxOn ? ` in ${fxCur}` : ''}
@@ -265,6 +350,7 @@ export function ExpenseForm({
             onChange={(e) => setAmount(e.target.value)}
             inputMode="decimal"
             placeholder={byItems && itemsSum ? (itemsSum / 100).toFixed(2) : '0.00'}
+            {...field('amount')}
           />
         </label>
         <div className="calc" aria-label="Calculator">
@@ -301,6 +387,7 @@ export function ExpenseForm({
                   value={rate}
                   inputMode="decimal"
                   placeholder="Exchange rate"
+                  {...field('rate')}
                   onChange={(e) => {
                     setRate(e.target.value)
                     setRateTyped(true)
@@ -366,6 +453,7 @@ export function ExpenseForm({
           <label className="field">
             Split
             <select
+              {...field('split')}
               value={splitType}
               onChange={(e) => {
                 setSplitType(e.target.value as SplitType)
@@ -392,6 +480,7 @@ export function ExpenseForm({
                     className="split-input"
                     inputMode="decimal"
                     aria-label={`Amount ${nameOf(id)} paid`}
+                    {...field(`paid-${id}`)}
                     placeholder="0.00"
                     value={paid[id] ?? ''}
                     onChange={(e) => setPaid((cur) => ({ ...cur, [id]: e.target.value }))}
@@ -536,15 +625,14 @@ export function ExpenseForm({
           )}
         </div>
 
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
+        <FormFoot error={error}>
           <button className="btn" type="submit" disabled={saving} aria-busy={saving}>
             {saving ? 'Saving…' : 'Save'}
           </button>
           {editing && (
             <HoldButton onConfirm={() => onDelete(entry.id)}>Hold to delete</HoldButton>
           )}
-        </div>
+        </FormFoot>
       </form>
     </Sheet>
   )
@@ -576,13 +664,13 @@ export function SettleForm({
   const [method, setMethod] = useState(known ? first : '')
   const [note, setNote] = useState(known ? rest.join(' · ') : (entry?.note ?? ''))
   const [date, setDate] = useState(entry?.date ?? today())
-  const [error, setError] = useState('')
+  const { form, error, fail, clear, field } = useFormError()
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault()
     const cents = parseCents(amount)
-    if (from === to) return setError('Pick two different people.')
-    if (!cents || cents <= 0) return setError('Enter an amount greater than zero.')
+    if (from === to) return fail('to', 'Pick two different people.')
+    if (!cents || cents <= 0) return fail('amount', 'Enter an amount greater than zero.')
     const text = [method, note.trim()].filter(Boolean).join(' · ')
     onSave({
       id: entry?.id ?? uid(),
@@ -604,7 +692,7 @@ export function SettleForm({
 
   return (
     <Sheet title={entry ? 'Edit payment' : 'Settle up'} onClose={onClose}>
-      <form onSubmit={submit}>
+      <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="grid2">
           <label className="field">
             Who paid
@@ -614,14 +702,14 @@ export function SettleForm({
           </label>
           <label className="field">
             Who received
-            <select value={to} onChange={(e) => setTo(e.target.value)}>
+            <select {...field('to')} value={to} onChange={(e) => setTo(e.target.value)}>
               {options}
             </select>
           </label>
         </div>
         <label className="field">
           Amount
-          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus />
+          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus {...field('amount')} />
         </label>
         <div className="grid2">
           <label className="field">
@@ -642,12 +730,11 @@ export function SettleForm({
           Note (optional)
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reference number, what it was for…" maxLength={200} />
         </label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
+        <FormFoot error={error}>
           <button className="btn" type="submit">
             {entry ? 'Save payment' : 'Record payment'}
           </button>
-        </div>
+        </FormFoot>
       </form>
     </Sheet>
   )
@@ -671,7 +758,7 @@ export function GroupForm({
   const [people, setPeople] = useState(state.people)
   const [memberIds, setMemberIds] = useState<string[]>(group?.memberIds ?? [ME])
   const [newName, setNewName] = useState('')
-  const [error, setError] = useState('')
+  const { form, error, fail, clear, field } = useFormError()
 
   // People who already appear in this group's expenses cannot be removed from it.
   const locked = new Set<string>([ME])
@@ -694,14 +781,14 @@ export function GroupForm({
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault()
-    if (!name.trim()) return setError('Give the group a name.')
-    if (memberIds.length < 2) return setError('Add at least one other person.')
-    onSave({ id: group?.id ?? uid(), name: name.trim(), emoji, memberIds }, people)
+    if (!name.trim()) return fail('name', 'Give the group a name.')
+    if (memberIds.length < 2) return fail('member', 'Add at least one other person.')
+    onSave({ ...group, id: group?.id ?? uid(), name: name.trim(), emoji, memberIds }, people)
   }
 
   return (
     <Sheet title={group ? 'Edit group' : 'New group'} onClose={onClose}>
-      <form onSubmit={submit}>
+      <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="emoji-row">
           {GROUP_EMOJIS.map((c) => (
             <button type="button" key={c} className={c === emoji ? 'active' : ''} onClick={() => setEmoji(c)}>
@@ -711,7 +798,7 @@ export function GroupForm({
         </div>
         <label className="field">
           Group name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Trip to Lisbon" autoFocus />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Trip to Lisbon" autoFocus {...field('name')} />
         </label>
 
         <p className="field-label">Members</p>
@@ -751,15 +838,14 @@ export function GroupForm({
           </button>
         </div>
 
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions">
+        <FormFoot error={error}>
           <button className="btn" type="submit">
             Save group
           </button>
           {group && (
             <HoldButton onConfirm={() => onDelete(group.id)}>Hold to delete</HoldButton>
           )}
-        </div>
+        </FormFoot>
       </form>
     </Sheet>
   )
