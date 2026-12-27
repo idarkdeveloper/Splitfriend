@@ -12,6 +12,7 @@ import {
   type Rows,
 } from './lib/sync'
 import { parseResetProof } from './lib/sync'
+import type { Change } from './lib/history'
 import { ME, emptyState, type AppState } from './store'
 
 // Public project address and publishable key. Access is enforced by row level security in the database.
@@ -142,6 +143,21 @@ export interface Cloud {
    * were added by name, the names to choose from. Call again with the chosen id, or null for none of them.
    */
   redeem: (code: string, as?: string | null) => Promise<string | null | JoinChoice>
+  /** Who added, changed or deleted what, newest first; for one entry or a whole group. Null when it cannot be read now. */
+  history: (groupId: string, entryId?: string) => Promise<Change[] | null>
+  /** Leave a group someone else created. Resolves to an error message or null. */
+  leave: (groupId: string) => Promise<string | null>
+}
+
+/** A row of the change record, as stored online. */
+interface HistoryRow {
+  id: number
+  entry_id: string
+  action: Change['action']
+  by_user: string | null
+  at: string
+  before: Rows['entries'][number] | null
+  after: Rows['entries'][number] | null
 }
 
 export interface JoinChoice {
@@ -365,6 +381,30 @@ export function useCloud(
       )
       if (verified.error) return 'That code or link is wrong or has expired. Request a new reset email and try again.'
       return (await supabase.auth.updateUser({ password })).error?.message ?? null
+    },
+    history: async (groupId, entryId) => {
+      const snap = snapshot.current
+      if (!user || !snap) return null
+      let query = supabase.from('entry_history').select('id,entry_id,action,by_user,at,before,after').eq('group_id', groupId)
+      if (entryId) query = query.eq('entry_id', entryId)
+      const { data, error } = await query.order('id', { ascending: false }).limit(100)
+      if (error) return null
+      const local = (row: Rows['entries'][number] | null) => (row ? toLocal({ ...snap, entries: [row] }, user.id).entries[0] : undefined)
+      return (data as HistoryRow[]).map((r) => ({
+        id: r.id,
+        at: r.at,
+        action: r.action,
+        by: r.by_user === user.id ? ME : `u_${r.by_user}`,
+        entryId: r.entry_id,
+        before: local(r.before),
+        after: local(r.after),
+      }))
+    },
+    leave: async (groupId) => {
+      const { error } = await supabase.rpc('leave_group', { gid: groupId })
+      if (error) return error.code ? error.message : 'Could not reach the server. Check your connection.'
+      await sync(true)
+      return null
     },
     redeem: async (code, as) => {
       const offline = 'Could not reach the server. Check your connection.'

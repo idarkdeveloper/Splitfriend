@@ -6,8 +6,10 @@ import { Empty, ExpenseForm, GroupForm, PayInfo, SettleForm, Sheet, type Ctx } f
 import { receiptUrl, uploadReceipt, useCloud, type Cloud, type JoinChoice } from './cloud'
 import { newInviteCode, type DefaultSplit } from './lib/sync'
 import { mergePeople, mergeTargets } from './lib/people'
+import { whatChanged, type Change } from './lib/history'
+import { balancePicture } from './lib/picture'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus, IconSearch } from './icons'
-import { exportFile, isNative, shareText } from './platform'
+import { exportFile, isNative, sharePicture, shareText } from './platform'
 import { HoldButton, Skeleton, SwipeRow, burst, buzz, reducedMotion, revealTheme, transition, useElastic, useHidingBar } from './motion'
 import logoUrl from './assets/logo.png'
 import { APP_VERSION, useUpdate } from './update'
@@ -360,6 +362,18 @@ export default function App() {
   }
 
   const myPayInfo = state.people.find((p) => p.id === ME)?.payInfo
+  const restoreEntry = (entry: Entry) => {
+    transition('swap', () =>
+      setState((s) => ({
+        ...s,
+        entries: s.entries.some((e) => e.id === entry.id) ? s.entries : [...s.entries, entry],
+        trash: (s.trash ?? []).filter((t) => t.entry.id !== entry.id),
+      })),
+    )
+    notify(entry.kind === 'payment' ? 'Payment restored' : 'Expense restored')
+  }
+  const historyProps = { load: cloud.history, onRestore: restoreEntry }
+
   const openGroup = screen.name === 'group' ? state.groups.find((g) => g.id === screen.id) : undefined
   const openFriend = screen.name === 'friend' ? state.people.find((p) => p.id === screen.id) : undefined
   const onTabs = !openGroup && !openFriend
@@ -436,6 +450,17 @@ export default function App() {
                 `Join ${openGroup.name} on Splitfriend`,
                 `Join our group "${openGroup.name}" on Splitfriend. Install the app and enter invite code ${code}`,
               )
+            }}
+            history={historyProps}
+            onSharePicture={async (canvas) => {
+              const result = await sharePicture(`${openGroup.name.replace(/[^\w-]+/g, '-') || 'balances'}.png`, canvas)
+              if (result === 'saved') notify('Picture downloaded')
+            }}
+            onSetCode={(inviteCode) => {
+              const before = openGroup.inviteCode
+              const put = (code?: string) => (s: AppState) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, inviteCode: code } : g)) })
+              setState(put(inviteCode))
+              notify(inviteCode ? 'Code changed. The old one no longer works.' : 'Invite code turned off', put(before))
             }}
             onClearSplit={() => setState((s) => ({ ...s, groups: s.groups.map((g) => (g.id === openGroup.id ? { ...g, defaultSplit: undefined } : g)) }))}
             onSimplify={(on) =>
@@ -530,7 +555,7 @@ export default function App() {
             onReport={() => setModal({ type: 'report' })}
           />
         ) : (
-          <Account state={state} stored={stored} setState={setState} notify={notify} cloud={cloud} moneyIn={moneyIn} join={{ busy: !!join, error: joinError, start: startJoin }} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
+          <Account state={state} stored={stored} restoreEntry={restoreEntry} setState={setState} notify={notify} cloud={cloud} moneyIn={moneyIn} join={{ busy: !!join, error: joinError, start: startJoin }} groupLabel={groupLabel} onSetPin={() => setModal({ type: 'pin' })} updates={updates} />
         )}
       </main>
 
@@ -593,6 +618,7 @@ export default function App() {
           entry={state.entries.find((e) => e.id === modal.entry.id) ?? modal.entry}
           group={modal.group}
           signedIn={cloud.signedIn}
+          history={historyProps}
           onEdit={(entry) => setModal({ type: 'expense', group: modal.group, entry })}
           onCopy={(entry) => setModal({ type: 'expense', group: modal.group, entry, copy: true })}
           onComment={(text) =>
@@ -642,6 +668,18 @@ export default function App() {
         <GroupForm
           state={state}
           group={modal.group}
+          onLeave={
+            modal.group?.mine === false
+              ? async () => {
+                  const { id, name } = modal.group!
+                  const problem = await cloud.leave(id)
+                  if (problem) return notify(problem)
+                  setModal(null)
+                  openScreen({ name: 'tabs' })
+                  notify(`You left ${name}`)
+                }
+              : undefined
+          }
           onSave={(group, people) => {
             const { name, emoji, memberIds, currency } = group
             setState((s) => ({
@@ -1548,10 +1586,18 @@ function GroupView({
   onSaveNote,
   onSimplify,
   onClearSplit,
+  onSharePicture,
+  onSetCode,
+  history,
+  signedIn,
   onInvite,
   onExport,
 }: ViewCtx & {
   group: Group
+  onSharePicture: (canvas: HTMLCanvasElement) => Promise<void>
+  /** Replace the group's invite code, or turn it off. */
+  onSetCode: (code?: string) => void
+  history: HistoryProps
   onClearSplit: () => void
   onInvite: () => void
   signedIn: boolean
@@ -1577,15 +1623,31 @@ function GroupView({
         : ['Everyone is settled up.']),
       'Tracked with Splitfriend',
     ].join('\n')
+  const picture = () =>
+    balancePicture(
+      `${group.emoji} ${group.name}`,
+      `Who owes whom · ${dateOf(today()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`,
+      transfers.map((t) => ({
+        left: `${nameOf(t.from)} owes ${nameOf(t.to)}`,
+        right: money(t.amount),
+        tone: t.to === ME ? 'pos' : t.from === ME ? 'neg' : 'plain',
+      })),
+      logoUrl,
+    )
 
   return (
     <>
       <section className="card">
         <div className="section-head">
           <h2>Who owes whom</h2>
-          <button className="btn small ghost" onClick={() => onShare(`${group.name} balances`, summary())}>
-            Share
-          </button>
+          <span className="button-pair">
+            <button className="btn small ghost" onClick={() => void picture().then(onSharePicture)}>
+              Picture
+            </button>
+            <button className="btn small ghost" onClick={() => onShare(`${group.name} balances`, summary())}>
+              Share
+            </button>
+          </span>
         </div>
         {transfers.length === 0 ? (
           <p className="muted">Everyone is settled up 🎉</p>
@@ -1680,6 +1742,16 @@ function GroupView({
         <button className="btn small ghost" onClick={onInvite}>
           {group.inviteCode ? 'Share code' : 'Invite'}
         </button>
+        {group.inviteCode && (
+          <div className="invite-more">
+            <button className="link small-link" onClick={() => onSetCode(newInviteCode())}>
+              Get a new code
+            </button>
+            <button className="link small-link" onClick={() => onSetCode(undefined)}>
+              Turn off
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="card notes">
@@ -1720,6 +1792,7 @@ function GroupView({
           </>
         )}
       </section>
+      {signedIn && <History key={group.id} {...history} groupId={group.id} live={state.entries} money={money} nameOf={nameOf} />}
         </>
       ) : entries.length === 0 ? (
         <Empty text="No expenses yet. Add the first one, or invite people to the group.">
@@ -1754,6 +1827,10 @@ function Totals({
     .filter((c) => c.cents > 0)
     .sort((a, b) => b.cents - a.cents)
   const max = byCategory[0]?.cents ?? 1
+  // The last six months, each the whole group's spending.
+  const months = monthlyShare(expenses.map((e) => ({ ...e, splits: { all: e.amount } })), 'all', today())
+  const busiest = months.reduce((a, b) => (b.cents > a.cents ? b : a))
+  const topMonth = Math.max(busiest.cents, 1)
 
   return (
     <>
@@ -1771,6 +1848,26 @@ function Totals({
           <b>{money(shareOf(ME))}</b>
         </div>
       </section>
+
+      {total > 0 && (
+        <section className="card">
+          <h2 className="flush">By month</h2>
+          <div className="months" role="img" aria-label={`Group spending: ${months.map((m) => `${monthLabel(m.month)} ${money(m.cents)}`).join(', ')}`}>
+            {months.map((m, i) => (
+              <div key={m.month} className={i === months.length - 1 ? 'month now' : 'month'}>
+                <span className="month-bar">
+                  <i style={{ height: `${Math.max((m.cents / topMonth) * 100, m.cents ? 4 : 0)}%` }} />
+                </span>
+                <small>{dateOf(`${m.month}-01`).toLocaleDateString(undefined, { month: 'short' })}</small>
+              </div>
+            ))}
+          </div>
+          <p className="muted hint">
+            {monthLabel(months.at(-1)!.month)}: {money(months.at(-1)!.cents)}
+            {busiest.cents > 0 && busiest.month !== months.at(-1)!.month ? ` · highest was ${monthLabel(busiest.month)}, ${money(busiest.cents)}` : ''}
+          </p>
+        </section>
+      )}
 
       {byCategory.length > 0 && (
         <section className="card">
@@ -1995,6 +2092,7 @@ function ExpenseDetail({
   nameOf,
   groupLabel,
   signedIn,
+  history,
   onEdit,
   onCopy,
   onComment,
@@ -2004,6 +2102,7 @@ function ExpenseDetail({
   onClose,
 }: ViewCtx & {
   onDeleteComment: (id: string) => void
+  history: HistoryProps
   entry: Entry
   group: Group
   signedIn: boolean
@@ -2136,6 +2235,7 @@ function ExpenseDetail({
           Share
         </button>
       </div>
+      {signedIn && <History {...history} groupId={group.id} entryId={entry.id} live={[entry]} money={money} nameOf={nameOf} />}
       <div className="actions">
         <HoldButton className="btn danger wide" onConfirm={onDelete}>
           Hold to delete
@@ -2149,6 +2249,7 @@ function Account({
   state,
   stored,
   join,
+  restoreEntry,
   setState,
   notify,
   cloud,
@@ -2164,6 +2265,7 @@ function Account({
   moneyIn: ViewCtx['moneyIn']
   /** Everything on the phone, deleted groups included. */
   stored: AppState
+  restoreEntry: (entry: Entry) => void
   join: JoinProps
   groupLabel: (g: Group) => string
   onSetPin: () => void
@@ -2176,17 +2278,8 @@ function Account({
   const [nameDraft, setNameDraft] = useState<string | null>(null)
   const [budgetText, setBudgetText] = useState(state.budget ? String(state.budget / 100) : '')
   const badBudget = budgetText.trim() !== '' && !parseCents(budgetText)
-  const restoreEntry = (entry: Entry) => {
-    if (!state.groups.some((g) => g.id === entry.groupId)) return notify('Restore its group first, or it has been deleted for good')
-    transition('swap', () =>
-      setState((s) => ({
-        ...s,
-        entries: s.entries.some((e) => e.id === entry.id) ? s.entries : [...s.entries, entry],
-        trash: (s.trash ?? []).filter((t) => t.entry.id !== entry.id),
-      })),
-    )
-    notify(entry.kind === 'payment' ? 'Payment restored' : 'Expense restored')
-  }
+  const restoreFromTrash = (entry: Entry) =>
+    state.groups.some((g) => g.id === entry.groupId) ? restoreEntry(entry) : notify('Restore its group first, or it has been deleted for good')
   const fileRef = useRef<HTMLInputElement>(null)
 
   const backup = async () => {
@@ -2370,7 +2463,7 @@ function Account({
                         {group ? ` · ${groupLabel(group)}` : ''}
                       </small>
                     </span>
-                    <button className="btn small ghost" onClick={() => restoreEntry(entry)}>
+                    <button className="btn small ghost" onClick={() => restoreFromTrash(entry)}>
                       Restore
                     </button>
                   </li>
@@ -2862,6 +2955,86 @@ function Lock({ hash, onOpen, onReset, signedIn }: { hash: string; onOpen: () =>
         </button>
       )}
     </div>
+  )
+}
+
+interface HistoryProps {
+  load: Cloud['history']
+  onRestore: (entry: Entry) => void
+}
+
+/** Who added, edited or deleted what. Read when opened, so it costs nothing until someone looks. */
+function History({
+  load,
+  onRestore,
+  groupId,
+  entryId,
+  live,
+  money,
+  nameOf,
+}: HistoryProps & Pick<Ctx, 'money' | 'nameOf'> & { groupId: string; entryId?: string; live: Entry[] }) {
+  const [open, setOpen] = useState(false)
+  const [changes, setChanges] = useState<Change[] | null | undefined>(undefined)
+  const [all, setAll] = useState(false)
+  const toggle = () => {
+    setOpen(!open)
+    if (open) return
+    setChanges(undefined)
+    void load(groupId, entryId).then(setChanges)
+  }
+  const show = { money, nameOf, date: shortDate, category: categoryLabel }
+  const line = (c: Change) => {
+    const e = c.after ?? c.before
+    if (!e) return null
+    const what = e.kind === 'payment' ? `${nameOf(e.paidBy)}'s payment to ${nameOf(Object.keys(e.splits)[0])}` : e.description
+    const verb = c.action === 'add' ? 'added' : c.action === 'change' ? 'changed' : 'deleted'
+    const details = c.action === 'change' && c.before && c.after ? whatChanged(c.before, c.after, show).join(' · ') : money(e.amount)
+    // Offer to bring back what is still gone, on the latest deletion only.
+    const gone = c.action === 'delete' && !live.some((x) => x.id === c.entryId) && changes?.find((x) => x.entryId === c.entryId) === c
+    return (
+      <li key={c.id} className="row">
+        <span className={`change-mark ${c.action}`} aria-hidden>
+          {c.action === 'add' ? '+' : c.action === 'change' ? '✎' : '−'}
+        </span>
+        <span className="row-main">
+          <span>
+            {nameOf(c.by)} {verb} {entryId ? 'this' : what}
+          </span>
+          <small>
+            {details} · {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+          </small>
+        </span>
+        {gone && (
+          <button className="btn small ghost" onClick={() => onRestore(c.before!)}>
+            Restore
+          </button>
+        )}
+      </li>
+    )
+  }
+  return (
+    <section className={entryId ? 'history' : 'card history'}>
+      <div className="section-head">
+        {entryId ? <h3 className="list-head">History</h3> : <h2>History</h2>}
+        <button className="btn small ghost" aria-expanded={open} onClick={toggle}>
+          {open ? 'Hide' : 'Show'}
+        </button>
+      </div>
+      {!open && !entryId && <p className="muted hint">See who added, edited or deleted expenses, and bring back deleted ones.</p>}
+      {open && changes === undefined && <p className="muted">Loading…</p>}
+      {open && changes === null && <p className="muted">The history could not be loaded. Try again when you are online.</p>}
+      {open && changes?.length === 0 && <p className="muted">Nothing recorded yet. Changes made from now on show up here for 90 days.</p>}
+      {open && !!changes?.length && (
+        <>
+          <ul className="list plain">{(all ? changes : changes.slice(0, 10)).map(line)}</ul>
+          {changes.length > 10 && !all && (
+            <button className="link small-link" onClick={() => setAll(true)}>
+              Show all {changes.length}
+            </button>
+          )}
+        </>
+      )}
+    </section>
   )
 }
 

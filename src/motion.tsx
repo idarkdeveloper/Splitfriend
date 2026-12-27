@@ -80,11 +80,13 @@ export function HoldButton({
   children,
   onConfirm,
   ms = 900,
+  disabled,
 }: {
   className?: string
   children: ReactNode
   onConfirm: () => void
   ms?: number
+  disabled?: boolean
 }) {
   const [holding, setHolding] = useState(false)
   const [hint, setHint] = useState(false)
@@ -93,7 +95,7 @@ export function HoldButton({
   useEffect(() => () => clearTimeout(timer.current), [])
 
   const start = () => {
-    if (holding) return
+    if (holding || disabled) return
     setHint(false)
     setHolding(true)
     buzz(8)
@@ -123,6 +125,7 @@ export function HoldButton({
     <button
       ref={el}
       type="button"
+      disabled={disabled}
       className={`${className} hold${holding ? ' holding' : ''}${hint ? ' nudge' : ''}`}
       style={{ ['--hold-ms' as string]: `${ms}ms` }}
       onPointerDown={start}

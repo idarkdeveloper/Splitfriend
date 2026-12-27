@@ -345,3 +345,145 @@ $$;
 drop trigger if exists own_pay_info on public.people;
 create trigger own_pay_info before insert or update of pay_info on public.people
   for each row execute function private.own_pay_info();
+
+-- 3.2: change history for expenses, and leaving a group
+-- Who added, changed or deleted each expense and payment. Written only by the database itself.
+create table public.entry_history (
+  id bigint generated always as identity primary key,
+  group_id uuid not null references public.groups (id) on delete cascade,
+  entry_id uuid not null,
+  action text not null check (action in ('add', 'change', 'delete')),
+  by_user uuid,
+  at timestamptz not null default now(),
+  before jsonb,
+  after jsonb
+);
+create index entry_history_group_idx on public.entry_history (group_id, at desc);
+create index entry_history_entry_idx on public.entry_history (entry_id);
+alter table public.entry_history enable row level security;
+revoke all on public.entry_history from anon, authenticated;
+grant select on public.entry_history to authenticated;
+create policy history_select on public.entry_history for select to authenticated using (private.can_access(group_id));
+
+create function private.log_entry() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  gid uuid := case when tg_op = 'DELETE' then old.group_id else new.group_id end;
+begin
+  -- Joining or leaving re-labels a person's records; that is not an edit.
+  if coalesce(current_setting('splitfriend.quiet', true), '') = 'on' then return null; end if;
+  -- Comments and the like are not part of the record.
+  if tg_op = 'UPDATE' and (old.description, old.amount, old.date, old.paid_by, old.splits, old.payers, old.category, old.group_id)
+     is not distinct from (new.description, new.amount, new.date, new.paid_by, new.splits, new.payers, new.category, new.group_id) then
+    return null;
+  end if;
+  -- When a whole group is erased its entries go with it, and there is nothing left to attach a record to.
+  if not exists (select 1 from public.groups g where g.id = gid) then return null; end if;
+  insert into public.entry_history (group_id, entry_id, action, by_user, before, after)
+  values (gid, case when tg_op = 'DELETE' then old.id else new.id end,
+          case tg_op when 'INSERT' then 'add' when 'UPDATE' then 'change' else 'delete' end,
+          (select auth.uid()),
+          case when tg_op = 'INSERT' then null else to_jsonb(old) end,
+          case when tg_op = 'DELETE' then null else to_jsonb(new) end);
+  delete from public.entry_history h where h.group_id = gid and h.at < now() - interval '90 days';
+  return null;
+end
+$$;
+revoke all on function private.log_entry() from public, anon, authenticated;
+create trigger log_entry after insert or update or delete on public.entries
+  for each row execute function private.log_entry();
+
+-- Hands one person's records inside one group to another person row.
+create function private.relabel(gid uuid, from_id uuid, to_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform set_config('splitfriend.quiet', 'on', true);
+  update public.groups set default_split = replace(default_split::text, from_id::text, to_id::text)::jsonb where id = gid;
+  update public.entries e set
+    paid_by = case when e.paid_by = from_id then to_id else e.paid_by end,
+    splits = replace(e.splits::text, from_id::text, to_id::text)::jsonb,
+    inputs = replace(e.inputs::text, from_id::text, to_id::text)::jsonb,
+    payers = replace(e.payers::text, from_id::text, to_id::text)::jsonb,
+    items = replace(e.items::text, from_id::text, to_id::text)::jsonb,
+    comments = replace(e.comments::text, from_id::text, to_id::text)::jsonb,
+    updated_at = now()
+  where e.group_id = gid;
+  update public.entry_history h set
+    before = replace(h.before::text, from_id::text, to_id::text)::jsonb,
+    after = replace(h.after::text, from_id::text, to_id::text)::jsonb
+  where h.group_id = gid;
+  delete from public.group_members where group_id = gid and person_id = from_id;
+  perform set_config('splitfriend.quiet', 'off', true);
+end
+$$;
+revoke all on function private.relabel(uuid, uuid, uuid) from public, anon, authenticated;
+
+create or replace function public.join_group_as(code text, person uuid default null) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare
+  gid uuid;
+  me uuid;
+  uid uuid := (select auth.uid());
+begin
+  if uid is null then raise exception 'Not signed in'; end if;
+  select g.id into gid from public.groups g
+   where g.invite_code = upper(trim(code)) and not g.direct and g.deleted_at is null;
+  if gid is null then raise exception 'That invite code was not found or has already been used'; end if;
+  if exists (select 1 from public.group_members m join public.people p on p.id = m.person_id
+              where m.group_id = gid and p.user_id = uid) then
+    return gid;
+  end if;
+  select p.id into me from public.people p where p.user_id = uid and p.created_by = uid order by p.created_at limit 1;
+  if me is null then raise exception 'Your account is still being set up. Try again in a moment.'; end if;
+
+  if person is null then
+    insert into public.group_members (group_id, person_id) values (gid, me);
+    return gid;
+  end if;
+
+  perform 1 from public.people p join public.group_members m on m.person_id = p.id
+    where p.id = person and m.group_id = gid and p.user_id is null and p.created_by <> uid for update of p;
+  if not found then raise exception 'Someone has already joined as that person'; end if;
+
+  if not exists (select 1 from public.group_members m where m.person_id = person and m.group_id <> gid) then
+    -- Only known in this group: that person simply becomes this user.
+    update public.people set user_id = uid, invite_code = null where id = person;
+  else
+    -- Also used in other groups, which this code must not open: hand over this group's records only.
+    insert into public.group_members (group_id, person_id) values (gid, me);
+    perform private.relabel(gid, person, me);
+  end if;
+  return gid;
+end
+$$;
+
+-- Leave a group. The records stay, under a plain name that is no longer linked to this user.
+create function public.leave_group(gid uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  uid uuid := (select auth.uid());
+  owner uuid;
+  p record;
+  stand_in uuid;
+begin
+  if uid is null then raise exception 'Not signed in'; end if;
+  select g.created_by into owner from public.groups g where g.id = gid and not g.direct;
+  if owner is null then raise exception 'That group was not found'; end if;
+  if owner = uid then raise exception 'You created this group, so you can delete it but not leave it.'; end if;
+  for p in select q.* from public.people q join public.group_members m on m.person_id = q.id
+            where m.group_id = gid and q.user_id = uid loop
+    if p.created_by <> uid and not exists (select 1 from public.group_members m where m.person_id = p.id and m.group_id <> gid) then
+      -- Added by name in this group only: goes back to being just a name. Payment details first, while it is still this user's row.
+      update public.people set pay_info = null where id = p.id;
+      update public.people set user_id = null where id = p.id;
+    else
+      stand_in := gen_random_uuid();
+      insert into public.people (id, name, user_id, created_by) values (stand_in, p.name, null, owner);
+      insert into public.group_members (group_id, person_id) values (gid, stand_in);
+      perform private.relabel(gid, p.id, stand_in);
+    end if;
+  end loop;
+end
+$$;
+revoke all on function public.leave_group(uuid) from public, anon;
+grant execute on function public.leave_group(uuid) to authenticated;

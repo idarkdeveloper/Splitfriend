@@ -2934,3 +2934,53 @@ a:focus-visible {
 .filter-sum .link {
   margin: 0;
 }
+
+/* ---------- History, picture, invite options (3.2) ---------- */
+.button-pair {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.invite:has(.invite-more) {
+  flex-wrap: wrap;
+}
+
+.invite-more {
+  display: flex;
+  gap: var(--space-4);
+  width: 100%;
+}
+
+.invite-more .link {
+  margin: 0;
+}
+
+.history small {
+  white-space: normal;
+}
+
+.history .hint {
+  margin-top: 0;
+}
+
+.change-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.change-mark.add {
+  background: var(--pos-bg);
+  color: var(--pos);
+}
+
+.change-mark.delete {
+  background: var(--neg-bg);
+  color: var(--neg);
+}

@@ -52,3 +52,31 @@ export async function copyText(text: string): Promise<boolean> {
     return false
   }
 }
+
+/** Share a picture, or download it in browsers that cannot share files. */
+export async function sharePicture(name: string, canvas: HTMLCanvasElement): Promise<'saved' | 'shared' | 'cancelled'> {
+  try {
+    if (isNative) {
+      const data = canvas.toDataURL('image/png').split(',')[1]
+      const { uri } = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache })
+      await Share.share({ title: name, files: [uri] })
+      return 'shared'
+    }
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) return 'cancelled'
+    const file = new File([blob], name, { type: 'image/png' })
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file] })
+      return 'shared'
+    }
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    URL.revokeObjectURL(url)
+    return 'saved'
+  } catch {
+    return 'cancelled'
+  }
+}

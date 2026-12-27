@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
-import { computeSplit, evalAmount, itemSplit, parseCents, scaleSplit, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
+import { computeSplit, evalAmount, itemSplit, netBalances, parseCents, scaleSplit, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
+import { findDuplicate } from './lib/history'
 import { guessCategory, suggestions } from './lib/suggest'
 import type { DefaultSplit } from './lib/sync'
 import { HoldButton, reducedMotion } from './motion'
@@ -312,6 +313,8 @@ export function ExpenseForm({
   const isUsual = JSON.stringify(current) === JSON.stringify(group.defaultSplit ?? plain)
   const ideas = entry ? [] : suggestions(description, state.entries, group.id)
 
+  /** The amount and day a possible duplicate was already pointed out for. */
+  const confirmed = useRef('')
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
     if (saving) return
@@ -337,6 +340,14 @@ export function ExpenseForm({
       if (sum !== total) return fail(`paid-${group.memberIds[0]}`, `The amounts paid add up to ${show(sum)}, but the expense is ${show(total)}.`)
       mainPayer = [...amounts].sort((a, b) => b[1] - a[1])[0][0]
       if (amounts.length > 1) payers = Object.fromEntries(amounts)
+    }
+
+    // Two people often add the same bill. Say so once; saving again goes ahead.
+    const amountHome = homeTotal ?? total
+    const twin = editing ? undefined : findDuplicate(state.entries, { groupId: group.id, amount: amountHome, date })
+    if (twin && confirmed.current !== `${amountHome}/${date}`) {
+      confirmed.current = `${amountHome}/${date}`
+      return fail('amount', `This may already be here: “${twin.description}”, ${money(twin.amount)} on the same day. Tap Save again to add it anyway.`)
     }
 
     let receiptPath = receipt
@@ -844,10 +855,13 @@ export function GroupForm({
   group,
   onSave,
   onDelete,
+  onLeave,
   onClose,
 }: {
   state: AppState
   group?: Group
+  /** Set when this group was created by someone else, so it can be left. */
+  onLeave?: () => void
   onSave: (g: Group, people: AppState['people']) => void
   onDelete: (id: string) => void
   onClose: () => void
@@ -858,6 +872,7 @@ export function GroupForm({
   const [memberIds, setMemberIds] = useState<string[]>(group?.memberIds ?? [ME])
   const [newName, setNewName] = useState('')
   const [currency, setCurrency] = useState(group?.currency ?? state.currency)
+  const settled = !!group && !netBalances(state.entries.filter((e) => e.groupId === group.id))[ME]
   const hasEntries = !!group && state.entries.some((e) => e.groupId === group.id)
   const { form, error, fail, clear, field } = useFormError()
 
@@ -956,6 +971,16 @@ export function GroupForm({
           </button>
         </div>
 
+        {group && onLeave && (
+          <div className="danger-zone">
+            <p className="muted hint">
+              {settled ? 'Leaving removes the group from your phone. The others keep it, with your name on past expenses.' : 'You can leave once you are settled up in this group.'}
+            </p>
+            <HoldButton className="btn danger wide" disabled={!settled} onConfirm={onLeave}>
+              Hold to leave group
+            </HoldButton>
+          </div>
+        )}
         {group && (
           <div className="danger-zone">
             <p className="muted hint">
