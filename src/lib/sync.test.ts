@@ -87,7 +87,7 @@ describe('toRows', () => {
     const d = diffRows(r, toRows(local, r, A))
     expect(d.people.insert.map((p) => p.name)).toEqual(['Lena'])
     expect(d.people.remove).toEqual([])
-    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null, simplify: null, invite_code: null, currency: null, deleted_at: null, created_by: null }])
+    expect(d.groups.update).toEqual([{ id: trip, name: 'Road trip', emoji: '✈️', direct: false, note: null, simplify: null, invite_code: null, currency: null, deleted_at: null, created_by: null, default_split: null }])
     expect(d.members.insert).toEqual([{ group_id: trip, person_id: '80000000-0000-4000-8000-000000000008' }])
     expect(d.members.remove).toEqual([{ group_id: trip, person_id: omar }])
     expect(d.entries.remove).toHaveLength(1)
@@ -100,6 +100,27 @@ describe('toRows', () => {
     const d = diffRows(r, toRows(local, r, B))
     expect(d.people.remove).toEqual([])
     expect(d.people.update.map((p) => p.id)).toEqual([selfB])
+  })
+})
+
+describe('payment details and usual split', () => {
+  it('puts my payment details on every row that is me, and reads a friend\'s from any row', () => {
+    const r = rows(B)
+    const local = toLocal(r, B)
+    local.people[0].payInfo = '0300 1234567'
+    const next = toRows(local, r, B)
+    expect(next.people.filter((p) => p.user_id === B).map((p) => p.pay_info)).toEqual(['0300 1234567', '0300 1234567'])
+    expect(next.people.filter((p) => p.user_id !== B).every((p) => !p.pay_info)).toBe(true)
+    const seen = toLocal({ ...r, people: next.people }, A)
+    expect(seen.people.find((p) => p.id === `u_${B}`)?.payInfo).toBe('0300 1234567')
+  })
+  it('round-trips a usual split through the online ids', () => {
+    const r = rows(B)
+    const local = toLocal(r, B)
+    local.groups[0].defaultSplit = { type: 'percent', who: [ME, `u_${A}`], inputs: { [ME]: '40', [`u_${A}`]: '60' } }
+    const next = toRows(local, r, B)
+    expect(next.groups[0].default_split).toEqual({ type: 'percent', who: [maya, selfA], inputs: { [maya]: '40', [selfA]: '60' } })
+    expect(toLocal(next, A).groups[0].defaultSplit?.inputs).toEqual({ [`u_${B}`]: '40', [ME]: '60' })
   })
 })
 

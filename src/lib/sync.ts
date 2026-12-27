@@ -17,6 +17,14 @@ export interface LocalPerson {
   /** A placeholder this user created (so it can be invited, renamed or removed). */
   mine?: boolean
   inviteCode?: string
+  /** How to pay this person, written by themselves. */
+  payInfo?: string
+}
+/** The split a group normally uses for a new expense. */
+export interface DefaultSplit {
+  type: 'equal' | 'percent' | 'shares'
+  who: string[]
+  inputs: Record<string, string>
 }
 export interface LocalGroup {
   id: string
@@ -34,6 +42,7 @@ export interface LocalGroup {
   currency?: string
   /** Day the group was deleted (YYYY-MM-DD). It is hidden, and can be restored for 30 days. */
   deletedAt?: string
+  defaultSplit?: DefaultSplit
   /** Whether the signed-in user created this group; unset while it only exists on this device. */
   mine?: boolean
 }
@@ -49,6 +58,7 @@ export interface PersonRow {
   user_id: string | null
   created_by: string
   invite_code: string | null
+  pay_info?: string | null
 }
 export interface GroupRow {
   id: string
@@ -61,6 +71,7 @@ export interface GroupRow {
   currency?: string | null
   deleted_at?: string | null
   created_by?: string | null
+  default_split?: DefaultSplit | null
 }
 export interface MemberRow {
   group_id: string
@@ -122,13 +133,18 @@ export function toLocal(rows: Rows, uid: string): LocalData {
   const ordered = [...rows.people].sort((a, b) => Number(isSelf(b, b.user_id ?? '')) - Number(isSelf(a, a.user_id ?? '')))
   for (const row of ordered) {
     const id = canon(row, uid)
-    if (people.has(id)) continue
+    const known = people.get(id)
+    if (known) {
+      if (row.user_id && row.pay_info && !known.payInfo) known.payInfo = row.pay_info
+      continue
+    }
     const person: LocalPerson = { id, name: row.name }
     if (row.user_id) person.linked = true
     else if (row.created_by === uid) {
       person.mine = true
       if (row.invite_code) person.inviteCode = row.invite_code
     }
+    if (row.user_id && row.pay_info) person.payInfo = row.pay_info
     people.set(id, person)
   }
   const me = people.get(ME)
@@ -137,7 +153,7 @@ export function toLocal(rows: Rows, uid: string): LocalData {
   const groups = rows.groups.map((g): LocalGroup => {
     const memberIds = [...new Set(rows.members.filter((m) => m.group_id === g.id && byId.has(m.person_id)).map((m) => idOf(m.person_id)))]
     memberIds.sort((a, b) => Number(b === ME) - Number(a === ME))
-    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}), ...(g.note ? { note: g.note } : {}), ...(g.simplify === false ? { simplify: false } : {}), ...(g.invite_code ? { inviteCode: g.invite_code } : {}), ...(g.currency ? { currency: g.currency } : {}), ...(g.deleted_at ? { deletedAt: g.deleted_at } : {}), ...(g.created_by ? { mine: g.created_by === uid } : {}) }
+    return { id: g.id, name: g.name, emoji: g.emoji, memberIds, ...(g.direct ? { direct: true } : {}), ...(g.note ? { note: g.note } : {}), ...(g.simplify === false ? { simplify: false } : {}), ...(g.invite_code ? { inviteCode: g.invite_code } : {}), ...(g.currency ? { currency: g.currency } : {}), ...(g.deleted_at ? { deletedAt: g.deleted_at } : {}), ...(g.created_by ? { mine: g.created_by === uid } : {}), ...(g.default_split ? { defaultSplit: { type: g.default_split.type, who: [...new Set(g.default_split.who.map(idOf))], inputs: mapKeys(g.default_split.inputs, idOf, (a) => a) } } : {}) }
   })
 
   const entries = rows.entries.map((e): Entry => {
@@ -164,7 +180,7 @@ export function toLocal(rows: Rows, uid: string): LocalData {
     return entry
   })
 
-  return { people: [{ id: ME, name: me?.name ?? 'You' }, ...people.values()], groups, entries }
+  return { people: [{ id: ME, name: me?.name ?? 'You', ...(me?.payInfo ? { payInfo: me.payInfo } : {}) }, ...people.values()], groups, entries }
 }
 
 /** The rows the online store should hold so that it matches the local state. `prev` is what it holds now. */
@@ -178,7 +194,10 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
   for (const row of prev.people) {
     const id = canon(row, uid)
     const lp = localById.get(id)
-    if (row.id === self.id) people.push({ ...row, name: lp?.name ?? row.name })
+    // Friends may only see one of this user's rows, so the payment details go on all of them.
+    const pay_info = localById.get(ME)?.payInfo ?? null
+    if (row.id === self.id) people.push({ ...row, name: lp?.name ?? row.name, pay_info })
+    else if (row.user_id === uid) people.push({ ...row, pay_info })
     else if (row.created_by !== uid) people.push(row)
     else if (!localIds.has(id)) continue // a friend this user removed
     else if (row.user_id) people.push(row)
@@ -201,7 +220,11 @@ export function toRows(local: LocalData, prev: Rows, uid: string): Rows {
   }
 
   const prevGroup = new Map(prev.groups.map((g) => [g.id, g]))
-  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct, note: g.note || null, simplify: g.simplify === false ? false : null, invite_code: g.inviteCode ?? null, currency: g.currency ?? null, deleted_at: g.deletedAt ?? null, created_by: prevGroup.has(g.id) ? (prevGroup.get(g.id)!.created_by ?? null) : uid }))
+  const groups = local.groups.map((g): GroupRow => ({ id: g.id, name: g.name, emoji: g.emoji, direct: !!g.direct, note: g.note || null, simplify: g.simplify === false ? false : null, invite_code: g.inviteCode ?? null, currency: g.currency ?? null, deleted_at: g.deletedAt ?? null, created_by: prevGroup.has(g.id) ? (prevGroup.get(g.id)!.created_by ?? null) : uid,
+    default_split: g.defaultSplit
+      ? { type: g.defaultSplit.type, who: g.defaultSplit.who.map((id) => resolve(id, g.id)), inputs: mapKeys(g.defaultSplit.inputs, (id) => resolve(id, g.id), (a) => a) }
+      : null,
+  }))
 
   const members: MemberRow[] = []
   for (const g of local.groups) {

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react'
 import { computeSplit, evalAmount, itemSplit, parseCents, scaleSplit, type Entry, type Repeat, type SplitType, type Transfer } from './lib/money'
 import { IconClose, IconEmpty } from './icons'
+import { guessCategory, suggestions } from './lib/suggest'
+import type { DefaultSplit } from './lib/sync'
 import { HoldButton, reducedMotion } from './motion'
+import { copyText } from './platform'
 import { CATEGORIES, categoryLabel, CURRENCIES, GROUP_EMOJIS, ME, makeFormatter, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
@@ -216,17 +219,27 @@ export function ExpenseForm({
   copy?: boolean
   /** Stores a receipt photo online; absent when not signed in. */
   upload?: (photo: Blob) => Promise<string>
-  onSave: (e: Entry) => void; onDelete: (id: string) => void; onClose: () => void }) {
+  /** `usual` is set when this split should become the group's usual one. */
+  onSave: (e: Entry, usual?: DefaultSplit) => void; onDelete: (id: string) => void; onClose: () => void }) {
   const [description, setDescription] = useState(entry?.description ?? '')
   const [amount, setAmount] = useState(entry ? ((entry.fx?.amount ?? entry.amount) / 100).toFixed(2) : '')
   const [category, setCategory] = useState(entry?.category ?? CATEGORIES[0].emoji)
+  // Until a category is picked by hand, it follows what is typed.
+  const [categoryPicked, setCategoryPicked] = useState(!!entry)
+  const describe = (text: string, known?: string) => {
+    setDescription(text)
+    if (!categoryPicked) setCategory(known ?? guessCategory(text, state.entries) ?? CATEGORIES[0].emoji)
+  }
+  // The group's usual split starts off a new expense, as long as everyone in it is still a member.
+  const usual = !entry && group.defaultSplit?.who.every((id) => group.memberIds.includes(id)) ? group.defaultSplit : undefined
+  const [keepSplit, setKeepSplit] = useState(false)
   const editing = entry && !copy
   const [allCats, setAllCats] = useState(false)
   const [date, setDate] = useState(editing ? entry.date : today())
   const [paidBy, setPaidBy] = useState(entry?.paidBy ?? ME)
-  const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? 'equal')
-  const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : group.memberIds)
-  const [inputs, setInputs] = useState<Record<string, string>>(entry?.inputs ?? {})
+  const [splitType, setSplitType] = useState<SplitType>(entry?.splitType ?? usual?.type ?? 'equal')
+  const [included, setIncluded] = useState<string[]>(entry ? Object.keys(entry.splits) : (usual?.who ?? group.memberIds))
+  const [inputs, setInputs] = useState<Record<string, string>>(entry?.inputs ?? usual?.inputs ?? {})
   const [note, setNote] = useState(entry?.note ?? '')
   const [repeat, setRepeat] = useState<Repeat | ''>(entry?.repeat ?? '')
   const [multi, setMulti] = useState(!!entry?.payers)
@@ -288,6 +301,17 @@ export function ExpenseForm({
   const split = (sum: number) => (byItems ? itemSplit(sum, pricedItems) : computeSplit(splitType, sum, participants, inputs))
   const preview = total && total > 0 ? split(total) : null
 
+  // Only splits that work for any amount can be a group's usual one.
+  const canKeep = splitType === 'equal' || splitType === 'percent' || splitType === 'shares'
+  const current: DefaultSplit = {
+    type: canKeep ? splitType : 'equal',
+    who: participants,
+    inputs: splitType === 'equal' ? {} : Object.fromEntries(participants.map((id) => [id, inputs[id] ?? ''])),
+  }
+  const plain: DefaultSplit = { type: 'equal', who: group.memberIds, inputs: {} }
+  const isUsual = JSON.stringify(current) === JSON.stringify(group.defaultSplit ?? plain)
+  const ideas = entry ? [] : suggestions(description, state.entries, group.id)
+
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
     if (saving) return
@@ -345,7 +369,7 @@ export function ExpenseForm({
       ...(repeat ? { repeat } : {}),
       ...(receiptPath ? { receipt: receiptPath } : {}),
       ...(editing && entry.comments ? { comments: entry.comments } : {}),
-    })
+    }, keepSplit && canKeep ? current : undefined)
   }
 
   return (
@@ -366,7 +390,10 @@ export function ExpenseForm({
               key={c.emoji}
               aria-pressed={c.emoji === category}
               className={c.emoji === category ? 'active' : ''}
-              onClick={() => setCategory(c.emoji)}
+              onClick={() => {
+                setCategory(c.emoji)
+                setCategoryPicked(true)
+              }}
             >
               <span aria-hidden>{c.emoji}</span>
               {c.label}
@@ -375,8 +402,17 @@ export function ExpenseForm({
         </div>
         <label className="field">
           Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus {...field('description')} />
+          <input value={description} onChange={(e) => describe(e.target.value)} placeholder="Dinner, taxi, rent…" autoFocus {...field('description')} />
         </label>
+        {ideas.length > 0 && (
+          <div className="quick" role="group" aria-label="Used before">
+            {ideas.map((i) => (
+              <button type="button" key={i.description} className="chip" onClick={() => describe(i.description, i.category)}>
+                {i.category} {i.description}
+              </button>
+            ))}
+          </div>
+        )}
         <label className={`field amount-field${total && total > 0 ? ' ok' : amount.trim() && !/[+−×÷]\s*$/.test(amount) ? ' bad' : ''}`}>
           Amount{fxOn ? ` in ${fxCur}` : ''}
           <input
@@ -613,6 +649,16 @@ export function ExpenseForm({
             )
           })}
         </ul>
+        {usual && isUsual && <p className="muted hint">This is the group's usual split.</p>}
+        {canKeep && !isUsual && preview?.ok && (
+          <label className="switch plain">
+            <input type="checkbox" checked={keepSplit} onChange={(e) => setKeepSplit(e.target.checked)} />
+            <span className="row-main">
+              Make this the usual split
+              <small>New expenses here will start with it, for everyone in the group</small>
+            </span>
+          </label>
+        )}
 
         <div className="grid2">
           <label className="field">
@@ -672,9 +718,26 @@ export function ExpenseForm({
   )
 }
 
+/** Someone's own payment details, with a button to copy them into a banking app. */
+export function PayInfo({ name, info }: { name: string; info: string }) {
+  const [copied, setCopied] = useState<boolean | null>(null)
+  return (
+    <div className="pay-info">
+      <p>
+        <small>How to pay {name}</small>
+        {info}
+      </p>
+      <button type="button" className="btn small ghost" onClick={() => void copyText(info).then(setCopied)}>
+        {copied === null ? 'Copy' : copied ? 'Copied' : 'Not allowed'}
+      </button>
+    </div>
+  )
+}
+
 const PAY_METHODS = ['Cash', 'Bank transfer', 'Easypaisa', 'JazzCash', 'Card', 'Other']
 
 export function SettleForm({
+  state,
   nameOf,
   group,
   transfer,
@@ -718,6 +781,7 @@ export function SettleForm({
       ...(text ? { note: text } : {}),
     })
   }
+  const receiver = state.people.find((p) => p.id === to)
   const options = group.memberIds.map((id) => (
     <option key={id} value={id}>
       {nameOf(id)}
@@ -745,6 +809,7 @@ export function SettleForm({
           Amount
           <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus {...field('amount')} />
         </label>
+        {receiver?.payInfo && to !== ME && <PayInfo name={receiver.name} info={receiver.payInfo} />}
         <div className="grid2">
           <label className="field">
             Paid with

@@ -44,8 +44,8 @@ async function fetchAll<T>(table: string, columns: string, order: string): Promi
 
 async function fetchRows(): Promise<Rows> {
   const [people, groups, members, entries] = await Promise.all([
-    fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code', 'created_at'),
-    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code,currency,deleted_at,created_by', 'created_at'),
+    fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code,pay_info', 'created_at'),
+    fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code,currency,deleted_at,created_by,default_split', 'created_at'),
     fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
@@ -77,7 +77,7 @@ async function pushDiff(d: Diff) {
   if (d.people.insert.length)
     check((await supabase.from('people').insert(d.people.insert.map(({ id, name, user_id }) => ({ id, name, user_id })))).error)
   for (const p of [...d.people.update, ...d.people.insert.filter((p) => p.invite_code)])
-    check((await supabase.from('people').update({ name: p.name, invite_code: p.invite_code }).eq('id', p.id)).error)
+    check((await supabase.from('people').update({ name: p.name, invite_code: p.invite_code, ...(p.user_id ? { pay_info: p.pay_info ?? null } : {}) }).eq('id', p.id)).error)
 
   if (d.groups.insert.length) check((await supabase.from('groups').insert(d.groups.insert)).error)
   for (const { id, ...rest } of d.groups.update) check((await supabase.from('groups').update(rest).eq('id', id)).error)
@@ -272,8 +272,9 @@ export function useCloud(
       }
       let rows = await fetchRows()
       if (!rows.people.some((p) => p.user_id === user.id && p.created_by === user.id)) {
-        const name = stateRef.current.people.find((p) => p.id === ME)?.name ?? 'You'
-        check((await supabase.from('people').insert({ id: newId(), name, user_id: user.id })).error)
+        const me = stateRef.current.people.find((p) => p.id === ME)
+        const name = me?.name ?? 'You'
+        check((await supabase.from('people').insert({ id: newId(), name, user_id: user.id, pay_info: me?.payInfo ?? null })).error)
         rows = await fetchRows()
       }
       if (cancelled) return

@@ -2873,5 +2873,64 @@ a:focus-visible {
 
 .row-main.link-text {
   display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+/* ---------- Payment details, usual split, filters (3.1) ---------- */
+.pay-info {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--tint);
+}
+
+.pay-info p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pay-info small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.switch.plain {
+  margin-bottom: var(--space-2);
+}
+
+.row.usual {
+  padding: var(--space-2) 0;
+}
+
+.row.usual small {
+  white-space: normal;
+}
+
+.filter-panel {
+  margin: var(--space-3) 0 0;
+}
+
+.filter-panel > .field:first-child {
+  margin-top: 0;
+}
+
+.filter-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin: var(--space-2) 0 0;
+}
+
+.filter-sum .link {
+  margin: 0;
 }
