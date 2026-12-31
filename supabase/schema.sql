@@ -487,3 +487,17 @@ end
 $$;
 revoke all on function public.leave_group(uuid) from public, anon;
 grant execute on function public.leave_group(uuid) to authenticated;
+
+-- 3.3: a fingerprint so phones download only when something changed
+-- A short fingerprint of everything the caller can see. Phones ask for this often and
+-- only download the data itself when it differs from last time. Runs as the caller, so row security applies.
+create or replace function public.sync_mark() returns text
+language sql stable security invoker set search_path = '' as $$
+  select md5(
+    coalesce((select string_agg(md5(t::text), '' order by t.id) from public.people t), '') || '/' ||
+    coalesce((select string_agg(md5(t::text), '' order by t.id) from public.groups t), '') || '/' ||
+    coalesce((select string_agg(md5(t::text), '' order by t.group_id, t.person_id) from public.group_members t), '') || '/' ||
+    coalesce((select string_agg(md5(t::text), '' order by t.id) from public.entries t), ''))
+$$;
+revoke all on function public.sync_mark() from public, anon;
+grant execute on function public.sync_mark() to authenticated;

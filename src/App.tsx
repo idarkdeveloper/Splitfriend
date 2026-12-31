@@ -9,6 +9,8 @@ import { mergePeople, mergeTargets } from './lib/people'
 import { whatChanged, type Change } from './lib/history'
 import { balancePicture } from './lib/picture'
 import { IconAccount, IconActivity, IconBack, IconCheck, IconEdit, IconFriends, IconGroups, IconPlus, IconSearch } from './icons'
+import { EntryGlyph, Glyph } from './glyphs'
+import { Lock as LockIcon, MessageCircle, Paperclip, Pencil, Plus, Repeat, Trash2 } from 'lucide-react'
 import { exportFile, isNative, sharePicture, shareText } from './platform'
 import { HoldButton, Skeleton, SwipeRow, burst, buzz, reducedMotion, revealTheme, transition, useElastic, useHidingBar } from './motion'
 import logoUrl from './assets/logo.png'
@@ -377,7 +379,7 @@ export default function App() {
   const openGroup = screen.name === 'group' ? state.groups.find((g) => g.id === screen.id) : undefined
   const openFriend = screen.name === 'friend' ? state.people.find((p) => p.id === screen.id) : undefined
   const onTabs = !openGroup && !openFriend
-  const title = openGroup ? `${openGroup.emoji} ${openGroup.name}` : openFriend ? openFriend.name : 'Splitfriend'
+  const title = openGroup ? openGroup.name : openFriend ? openFriend.name : 'Splitfriend'
   const choices = state.groups.filter((g) => !g.direct).length + state.people.length - 1
 
   return (
@@ -391,7 +393,10 @@ export default function App() {
             <IconBack />
           </button>
         )}
-        <h1>{title}</h1>
+        <h1>
+          {openGroup && <Glyph of={openGroup.emoji} />}
+          <span>{title}</span>
+        </h1>
         {onTabs && (
           <button className="icon-btn" onClick={() => setModal({ type: 'search' })} aria-label="Search">
             <IconSearch />
@@ -711,10 +716,12 @@ export default function App() {
               .map((g) => (
                 <li key={g.id}>
                   <button className="row row-btn" onClick={() => setModal({ type: 'expense', group: g })}>
-                    <span className="group-emoji">{g.emoji}</span>
+                    <span className="group-emoji">
+                      <Glyph of={g.emoji} />
+                    </span>
                     <span className="row-main">
                       {g.name}
-                      <small>Group · {g.memberIds.length} members</small>
+                      <small>{g.memberIds.length} members</small>
                     </span>
                   </button>
                 </li>
@@ -838,13 +845,15 @@ export default function App() {
       {modal?.type === 'payment' && (
         <Sheet title="Payment" onClose={() => setModal(null)}>
           <div className="detail-head">
-            <span className="group-emoji big">💸</span>
+            <span className="group-emoji big">
+              <Glyph of="💸" size={30} />
+            </span>
             <p className="detail-title">
               {nameOf(modal.entry.paidBy)} paid {nameOf(Object.keys(modal.entry.splits)[0])}
             </p>
             <p className="detail-amount">{moneyIn(modal.entry.groupId)(modal.entry.amount)}</p>
             <p className="muted">{dateOf(modal.entry.date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</p>
-            {modal.entry.note && <p className="notice">{modal.entry.note}</p>}
+            {modal.entry.note && <p className="notice">{modal.entry.note.replace(' · ', ', ')}</p>}
           </div>
           <div className="actions">
             <button
@@ -990,7 +999,6 @@ function Friends({ state, currencyIn, onOpen, onAdd }: ViewCtx & { onOpen: (id: 
   return (
     <>
       <section className="hero">
-        <p className="hero-label">Overall</p>
         <p className="hero-total">
           {total === 0 && owed > 0 ? 'What you owe and are owed cancels out' : overall(total, money(shownTotal))}
         </p>
@@ -1150,7 +1158,9 @@ function FriendView({
           <ul className="list plain">
             {open.map(({ group, transfer, cents }) => (
               <li key={group.id} className="row">
-                <span className="group-emoji">{group.emoji}</span>
+                <span className="group-emoji">
+                  <Glyph of={group.emoji} />
+                </span>
                 {group.direct ? (
                   <span className="row-main">Non-group expenses</span>
                 ) : (
@@ -1185,7 +1195,7 @@ function FriendView({
       </div>
 
       {person?.linked ? (
-        <p className="muted join-note">✓ {person.name} is on Splitfriend. Expenses you share update on both phones.</p>
+        <p className="muted join-note">{person.name} is on Splitfriend, so expenses you share update on both phones.</p>
       ) : (
         (person?.mine || !signedIn) && (
           <section className="card invite">
@@ -1240,7 +1250,9 @@ function Groups({ state, moneyIn, onOpen, onNew }: ViewCtx & { onOpen: (id: stri
     return (
       <li key={g.id}>
         <button className="row row-btn" onClick={() => onOpen(g.id)}>
-          <span className="group-emoji">{g.emoji}</span>
+          <span className="group-emoji">
+                      <Glyph of={g.emoji} />
+                    </span>
           <span className="row-main">
             {g.name}
             <small>{g.memberIds.length} members</small>
@@ -1282,7 +1294,8 @@ const dateOf = (iso: string) => {
   const [y, m, d] = iso.split('-').map(Number)
   return new Date(y, (m || 1) - 1, d || 1)
 }
-const shortDate = (iso: string) => dateOf(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+// A non-breaking space keeps "Dec 19" on one line.
+const shortDate = (iso: string) => dateOf(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }).replace(/ /g, '\u00a0')
 const monthLabel = (month: string) => dateOf(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
 const byMonth = (entries: Entry[]) => {
   const groups: [string, Entry[]][] = []
@@ -1319,7 +1332,7 @@ function EntryList({
   // A sum only means something when everything in it is in one currency.
   const sumOf = (list: Entry[]) => {
     const texts = new Set(list.map((e) => moneyIn(e.groupId)(0)))
-    return texts.size === 1 ? moneyIn(list[0].groupId)(list.reduce((sum, e) => sum + e.amount, 0)) : 'Different currencies'
+    return texts.size === 1 ? `${moneyIn(list[0].groupId)(list.reduce((sum, e) => sum + e.amount, 0))} in total` : 'in different currencies'
   }
   const [picked, setPicked] = useState<string[]>([])
   const chosen = picked.map((id) => entries.find((e) => e.id === id)).filter((e): e is Entry => !!e)
@@ -1385,7 +1398,7 @@ function EntryList({
               <option value="">All categories</option>
               {usedCategories.map((c) => (
                 <option key={c.emoji} value={c.emoji}>
-                  {c.emoji} {c.label}
+                  {c.label}
                 </option>
               ))}
             </select>
@@ -1416,7 +1429,7 @@ function EntryList({
       )}
       {(filtered || q) && shown.length > 0 && (
         <p className="muted filter-sum" role="status">
-          {shown.length} {shown.length === 1 ? 'item' : 'items'} · {sumOf(shown)}
+          {shown.length} {shown.length === 1 ? 'item' : 'items'}, {sumOf(shown)}
           {filtered && (
             <button className="link small-link" onClick={() => setOnly(NO_FILTER)}>
               Clear filters
@@ -1464,7 +1477,7 @@ function EntryList({
             <span className="stack" aria-hidden>
               {chosen.slice(-3).map((e, i, shown) => (
                 <span key={e.id} className="group-emoji" style={{ ['--tilt' as string]: `${(i - (shown.length - 1) / 2) * 9}deg` }}>
-                  {e.kind === 'payment' ? '💸' : (e.category ?? '🧾')}
+                  <EntryGlyph entry={e} size={18} />
                 </span>
               ))}
               {chosen.length > 0 && (
@@ -1539,10 +1552,8 @@ function EntryRow({
             <span className="pick-mark">
               <IconCheck />
             </span>
-          ) : isPayment ? (
-            '💸'
           ) : (
-            (entry.category ?? '🧾')
+            <EntryGlyph entry={entry} />
           )}
         </span>
         <span className="row-main">
@@ -1551,12 +1562,21 @@ function EntryRow({
             {isNew && <b className="new-pill">New</b>}
           </span>
           <small>
-            {isPayment ? 'Payment' : `${payerCount > 1 ? `${payerCount} people` : nameOf(entry.paidBy)} paid ${money(entry.amount)}`} · {shortDate(entry.date)}
-            {entry.repeat ? ' · 🔁' : ''}
-            {entry.receipt ? ' · 📎' : ''}
-            {entry.comments?.length ? ` · 💬 ${entry.comments.length}` : ''}
-            {label ? ` · ${label}` : ''}
-            {entry.note ? ` · ${entry.note}` : ''}
+            {isPayment ? 'Payment' : `${payerCount > 1 ? `${payerCount} people` : nameOf(entry.paidBy)} paid ${money(entry.amount)}`} on {shortDate(entry.date)}
+            {label ? ` ${label}` : ''}
+            {entry.note ? `. ${entry.note.replace(' · ', ', ')}` : ''}
+            {(entry.repeat || entry.receipt || !!entry.comments?.length) && (
+              <span className="marks">
+                {entry.repeat && <Repeat size={14} role="img" aria-label="Repeats" />}
+                {entry.receipt && <Paperclip size={14} role="img" aria-label="Has a receipt" />}
+                {!!entry.comments?.length && (
+                  <>
+                    <MessageCircle size={14} role="img" aria-label="Comments:" />
+                    {entry.comments.length}
+                  </>
+                )}
+              </span>
+            )}
           </small>
         </span>
         {isPayment ? (
@@ -1625,8 +1645,8 @@ function GroupView({
     ].join('\n')
   const picture = () =>
     balancePicture(
-      `${group.emoji} ${group.name}`,
-      `Who owes whom · ${dateOf(today()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`,
+      group.name,
+      `Who owes whom on ${dateOf(today()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`,
       transfers.map((t) => ({
         left: `${nameOf(t.from)} owes ${nameOf(t.to)}`,
         right: money(t.amount),
@@ -1650,7 +1670,7 @@ function GroupView({
           </span>
         </div>
         {transfers.length === 0 ? (
-          <p className="muted">Everyone is settled up 🎉</p>
+          <p className="muted">Everyone is settled up.</p>
         ) : (
           <ul className="list plain">
             {transfers.map((t) => (
@@ -1864,7 +1884,7 @@ function Totals({
           </div>
           <p className="muted hint">
             {monthLabel(months.at(-1)!.month)}: {money(months.at(-1)!.cents)}
-            {busiest.cents > 0 && busiest.month !== months.at(-1)!.month ? ` · highest was ${monthLabel(busiest.month)}, ${money(busiest.cents)}` : ''}
+            {busiest.cents > 0 && busiest.month !== months.at(-1)!.month ? `. The highest was ${monthLabel(busiest.month)}, ${money(busiest.cents)}.` : ''}
           </p>
         </section>
       )}
@@ -1875,7 +1895,7 @@ function Totals({
           {byCategory.map((c) => (
             <div key={c.emoji} className="bar-row">
               <span>
-                {c.emoji} {c.label}
+                <Glyph of={c.emoji} size={16} /> {c.label}
               </span>
               <b>{money(c.cents)}</b>
               <div className="bar">
@@ -1939,6 +1959,8 @@ function Insights({ state, money, currencyIn }: ViewCtx) {
   const shown = useCountUp('month-spend', current.cents)
   // Compare like with like: last month only up to the same day.
   const day = today().slice(8)
+  const [prevYear, prevMonth] = previous.month.split('-').map(Number)
+  const lastDay = new Date(prevYear, prevMonth, 0).getDate()
   const spent = (month: string) => mine.reduce((s, e) => (e.kind === 'expense' && e.date.startsWith(month) && e.date.slice(8) <= day ? s + (e.splits[ME] ?? 0) : s), 0)
   const before = spent(previous.month)
   const change = before > 0 ? Math.round(((spent(current.month) - before) / before) * 100) : null
@@ -1967,7 +1989,7 @@ function Insights({ state, money, currencyIn }: ViewCtx) {
         {money(shown)}
         {change !== null && change !== 0 && (
           <span className={change > 0 ? 'trend neg' : 'trend pos'}>
-            {change > 0 ? '▲' : '▼'} {Math.abs(change)}% vs {shortDate(`${previous.month}-01`)} to {Number(day)}
+            {Math.abs(change)}% {change > 0 ? 'more' : 'less'} than {lastDay > Number(day) ? `${shortDate(`${previous.month}-01`)} to ${Number(day)}` : monthLabel(previous.month)}
           </span>
         )}
       </p>
@@ -2006,7 +2028,7 @@ function Insights({ state, money, currencyIn }: ViewCtx) {
               <li key={emoji}>
                 <i style={{ background: DONUT[i] }} />
                 <span>
-                  {emoji} {emoji === '➕' ? 'Other' : categoryLabel(emoji)}
+                  <Glyph of={emoji} size={16} /> {emoji === '➕' ? 'Other' : categoryLabel(emoji)}
                 </span>
                 <b>{money(cents)}</b>
                 <small>{Math.round((cents / sum) * 100)}%</small>
@@ -2024,7 +2046,7 @@ function Activity({ onOpen, onReport, ...ctx }: ViewCtx & { onOpen: (e: Entry) =
   const [kind, setKind] = useState<'all' | 'expense' | 'payment'>('all')
   const label = (e: Entry) => {
     const g = state.groups.find((x) => x.id === e.groupId)
-    return g ? groupLabel(g) : undefined
+    return g ? `${g.direct ? 'with' : 'in'} ${groupLabel(g)}` : undefined
   }
   const entries = kind === 'all' ? state.entries : state.entries.filter((e) => e.kind === kind)
   return (
@@ -2086,6 +2108,7 @@ interface JoinProps {
 
 /** One expense: who paid, what each person owes, its receipt and comments, and the actions on it. */
 function ExpenseDetail({
+  state,
   entry,
   group,
   money,
@@ -2127,20 +2150,22 @@ function ExpenseDetail({
   return (
     <Sheet title="Expense" onClose={onClose}>
       <div className="detail-head">
-        <span className="group-emoji big">{entry.category ?? '🧾'}</span>
+        <span className="group-emoji big">
+          <EntryGlyph entry={entry} size={30} />
+        </span>
         <p className="detail-title">{entry.description}</p>
         <p className="detail-amount">{money(entry.amount)}</p>
         <p className="muted">
-          {payerIds.length > 1 ? `${payerIds.length} people paid` : `${nameOf(entry.paidBy)} paid`} · {fullDate(entry.date)} · {groupLabel(group)}
+          {payerIds.length > 1 ? `${payerIds.length} people paid` : `${nameOf(entry.paidBy)} paid`} on {fullDate(entry.date)}, {group.direct ? 'with' : 'in'} {groupLabel(group)}
         </p>
         {entry.repeat && (
           <p className="muted">
-            🔁 Repeats every {entry.repeat === 'weekly' ? 'week' : 'month'} · next on {fullDate(nextRepeatDate(entry.date, entry.repeat))}
+            Repeats every {entry.repeat === 'weekly' ? 'week' : 'month'}, next on {fullDate(nextRepeatDate(entry.date, entry.repeat))}
           </p>
         )}
         {entry.fx && (
           <p className="muted">
-            Paid as {makeFormatter(entry.fx.currency)(entry.fx.amount)} · 1 {entry.fx.currency} = {entry.fx.rate}
+            Paid as {makeFormatter(entry.fx.currency)(entry.fx.amount)}, at 1 {entry.fx.currency} = {entry.fx.rate} {state.currency}
           </p>
         )}
         {entry.note && <p className="notice">{entry.note}</p>}
@@ -2190,7 +2215,7 @@ function ExpenseDetail({
           {entry.comments.map((c) => (
             <li key={c.id} className={c.by === ME ? 'mine' : ''}>
               <small>
-                {nameOf(c.by)} · {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                {nameOf(c.by)}, {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
               </small>
               {c.text}
               {c.by === ME && (
@@ -2400,7 +2425,9 @@ function Account({
         <p className="field-label">App lock</p>
         {state.pin ? (
           <>
-            <p className="muted hint">🔒 A PIN is asked for when the app opens.</p>
+            <p className="muted hint with-icon">
+              <LockIcon size={16} aria-hidden /> The app asks for your PIN when it opens.
+            </p>
             <div className="actions">
               <button className="btn ghost" onClick={onSetPin}>
                 Change PIN
@@ -2435,10 +2462,12 @@ function Account({
             <ul className="list plain">
               {deletedGroups.map((g) => (
                 <li key={g.id} className="row">
-                  <span className="group-emoji">{g.emoji}</span>
+                  <span className="group-emoji">
+                      <Glyph of={g.emoji} />
+                    </span>
                   <span className="row-main">
                     {g.name}
-                    <small>Group · deleted {shortDate(g.deletedAt!)}</small>
+                    <small>Group deleted on {shortDate(g.deletedAt!)}</small>
                   </span>
                   <button
                     className="btn small ghost"
@@ -2455,12 +2484,14 @@ function Account({
                 const group = state.groups.find((g) => g.id === entry.groupId)
                 return (
                   <li key={entry.id} className="row">
-                    <span className="group-emoji">{entry.kind === 'payment' ? '💸' : (entry.category ?? '🧾')}</span>
+                    <span className="group-emoji">
+                      <EntryGlyph entry={entry} />
+                    </span>
                     <span className="row-main">
                       {entry.kind === 'payment' ? 'Payment' : entry.description}
                       <small>
-                        {moneyIn(entry.groupId)(entry.amount)} · {shortDate(entry.date)}
-                        {group ? ` · ${groupLabel(group)}` : ''}
+                        {moneyIn(entry.groupId)(entry.amount)} on {shortDate(entry.date)}
+                        {group ? `, ${group.direct ? 'with' : 'in'} ${groupLabel(group)}` : ''}
                       </small>
                     </span>
                     <button className="btn small ghost" onClick={() => restoreFromTrash(entry)}>
@@ -2988,20 +3019,20 @@ function History({
     if (!e) return null
     const what = e.kind === 'payment' ? `${nameOf(e.paidBy)}'s payment to ${nameOf(Object.keys(e.splits)[0])}` : e.description
     const verb = c.action === 'add' ? 'added' : c.action === 'change' ? 'changed' : 'deleted'
-    const details = c.action === 'change' && c.before && c.after ? whatChanged(c.before, c.after, show).join(' · ') : money(e.amount)
+    const details = c.action === 'change' && c.before && c.after ? whatChanged(c.before, c.after, show).join(', ') : money(e.amount)
     // Offer to bring back what is still gone, on the latest deletion only.
     const gone = c.action === 'delete' && !live.some((x) => x.id === c.entryId) && changes?.find((x) => x.entryId === c.entryId) === c
     return (
       <li key={c.id} className="row">
         <span className={`change-mark ${c.action}`} aria-hidden>
-          {c.action === 'add' ? '+' : c.action === 'change' ? '✎' : '−'}
+          {c.action === 'add' ? <Plus size={16} /> : c.action === 'change' ? <Pencil size={15} /> : <Trash2 size={15} />}
         </span>
         <span className="row-main">
           <span>
             {nameOf(c.by)} {verb} {entryId ? 'this' : what}
           </span>
           <small>
-            {details} · {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+            {details}, {new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
           </small>
         </span>
         {gone && (
@@ -3128,7 +3159,9 @@ function Search({
             {groups.map((g) => (
               <li key={g.id}>
                 <button className="row row-btn" onClick={() => onGroup(g.id)}>
-                  <span className="group-emoji">{g.emoji}</span>
+                  <span className="group-emoji">
+                      <Glyph of={g.emoji} />
+                    </span>
                   <span className="row-main">
                     {g.name}
                     <small>{g.memberIds.length} members</small>
@@ -3148,12 +3181,14 @@ function Search({
               return (
                 <li key={e.id}>
                   <button className="row row-btn" onClick={() => onEntry(e)}>
-                    <span className="group-emoji">{e.kind === 'payment' ? '💸' : (e.category ?? '🧾')}</span>
+                    <span className="group-emoji">
+                      <EntryGlyph entry={e} />
+                    </span>
                     <span className="row-main">
                       {e.kind === 'payment' ? `${nameOf(e.paidBy)} paid ${nameOf(Object.keys(e.splits)[0])}` : e.description}
                       <small>
                         {shortDate(e.date)}
-                        {group ? ` · ${groupLabel(group)}` : ''}
+                        {group ? `, ${group.direct ? 'with' : 'in'} ${groupLabel(group)}` : ''}
                       </small>
                     </span>
                     <b>{moneyIn(e.groupId)(e.amount)}</b>
@@ -3197,7 +3232,7 @@ function Report({ state, money, nameOf, groupLabel, currencyIn, onClose, onExpor
   const byGroup = tally((e) => e.groupId)
   const labelOfGroup = (id: string) => {
     const g = state.groups.find((x) => x.id === id)
-    return g ? `${g.emoji} ${groupLabel(g)}` : 'Deleted group'
+    return g ? groupLabel(g) : 'Deleted group'
   }
   const csv = () =>
     [
@@ -3205,7 +3240,7 @@ function Report({ state, money, nameOf, groupLabel, currencyIn, onClose, onExpor
       ...mine.map((e) => [
         e.date,
         e.description,
-        labelOfGroup(e.groupId).replace(/^\S+\s/, ''),
+        labelOfGroup(e.groupId),
         categoryLabel(e.category),
         (e.amount / 100).toFixed(2),
         Object.keys(paidShares(e)).map(nameOf).join(' + '),
@@ -3251,7 +3286,7 @@ function Report({ state, money, nameOf, groupLabel, currencyIn, onClose, onExpor
           {byCategory.map(([emoji, cents]) => (
             <div key={emoji} className="bar-row">
               <span>
-                {emoji} {categoryLabel(emoji)}
+                <Glyph of={emoji} size={16} /> {categoryLabel(emoji)}
               </span>
               <b>{money(cents)}</b>
               <div className="bar">
@@ -3262,7 +3297,9 @@ function Report({ state, money, nameOf, groupLabel, currencyIn, onClose, onExpor
           <h3 className="list-head">By group or friend</h3>
           {byGroup.map(([id, cents]) => (
             <div key={id} className="bar-row">
-              <span>{labelOfGroup(id)}</span>
+              <span>
+                <Glyph of={state.groups.find((g) => g.id === id)?.emoji} size={16} /> {labelOfGroup(id)}
+              </span>
               <b>{money(cents)}</b>
               <div className="bar">
                 <i style={{ width: `${(cents / byGroup[0][1]) * 100}%` }} />

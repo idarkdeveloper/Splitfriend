@@ -33,10 +33,10 @@ const check = (error: PostgrestError | null) => {
   throw new Error(error.message)
 }
 
-async function fetchAll<T>(table: string, columns: string, order: string): Promise<T[]> {
+async function fetchAll<T>(table: string, columns: string, order: string, tie = 'id'): Promise<T[]> {
   const out: T[] = []
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from(table).select(columns).order(order).range(from, from + 999)
+    const { data, error } = await supabase.from(table).select(columns).order(order).order(tie).range(from, from + 999)
     check(error)
     out.push(...((data ?? []) as T[]))
     if (!data || data.length < 1000) return out
@@ -47,7 +47,7 @@ async function fetchRows(): Promise<Rows> {
   const [people, groups, members, entries] = await Promise.all([
     fetchAll<Rows['people'][number]>('people', 'id,name,user_id,created_by,invite_code,pay_info', 'created_at'),
     fetchAll<Rows['groups'][number]>('groups', 'id,name,emoji,direct,note,simplify,invite_code,currency,deleted_at,created_by,default_split', 'created_at'),
-    fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id'),
+    fetchAll<Rows['members'][number]>('group_members', 'group_id,person_id', 'group_id', 'person_id'),
     fetchAll<Rows['entries'][number]>(
       'entries',
       'id,group_id,kind,description,amount,paid_by,splits,date,category,split_type,inputs,note,repeat,payers,receipt,comments,items,fx',
@@ -186,6 +186,9 @@ export function useCloud(
   /** Set while a phone with no groups joins its first: it takes over that group's currency. */
   const adoptCurrency = useRef(false)
 
+  /** Fingerprint of the online data this phone last took in; while it is unchanged there is nothing to download. */
+  const mark = useRef<string | null>(null)
+
   const setSnapshot = (rows: Rows | null) => {
     snapshot.current = rows
     saveSnapshot(rows)
@@ -211,10 +214,15 @@ export function useCloud(
         setSnapshot(wanted)
         pull = true
       }
-      if (pull) {
+      // Taken before the data itself, so a change that lands in between is picked up next time rather than missed.
+      const seen = pull ? await supabase.rpc('sync_mark') : null
+      if (seen?.error && !seen.error.code) throw new Error(seen.error.message)
+      if (pull && !(seen?.data && seen.data === mark.current)) {
         const rows = await fetchRows()
         if (started.current !== uid) return
-        if (!isEmptyDiff(pending())) queued.current = true // edited while fetching: push that first
+        const busy = !isEmptyDiff(pending())
+        mark.current = busy ? null : ((seen?.data as string | null) ?? null)
+        if (busy) queued.current = true // edited while fetching: push that first
         else if (!isEmptyDiff(diffRows(snapshot.current!, rows))) {
           setSnapshot(rows)
           const adopt = adoptCurrency.current
@@ -270,6 +278,7 @@ export function useCloud(
 
   // Start (or resume) syncing once signed in.
   useEffect(() => {
+    mark.current = null
     if (!user) {
       started.current = null
       setLoaded(false)

@@ -47,7 +47,7 @@ export async function balancePicture(title: string, subtitle: string, rows: Pict
   if (!rows.length) {
     c.fillStyle = '#151e35'
     font(42, 600)
-    c.fillText('Everyone is settled up 🎉', 84, top + 66)
+    c.fillText('Everyone is settled up', 84, top + 66)
   }
   rows.forEach((r, i) => {
     const y = top + i * ROW

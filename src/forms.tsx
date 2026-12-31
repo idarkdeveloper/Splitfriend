@@ -6,6 +6,7 @@ import { guessCategory, suggestions } from './lib/suggest'
 import type { DefaultSplit } from './lib/sync'
 import { HoldButton, reducedMotion } from './motion'
 import { copyText } from './platform'
+import { Glyph, glyphName } from './glyphs'
 import { CATEGORIES, categoryLabel, CURRENCIES, GROUP_EMOJIS, ME, makeFormatter, today, uid, type AppState, type Group } from './store'
 
 export interface Ctx {
@@ -406,7 +407,7 @@ export function ExpenseForm({
                 setCategoryPicked(true)
               }}
             >
-              <span aria-hidden>{c.emoji}</span>
+              <Glyph of={c.emoji} />
               {c.label}
             </button>
           ))}
@@ -419,7 +420,8 @@ export function ExpenseForm({
           <div className="quick" role="group" aria-label="Used before">
             {ideas.map((i) => (
               <button type="button" key={i.description} className="chip" onClick={() => describe(i.description, i.category)}>
-                {i.category} {i.description}
+                <Glyph of={i.category} size={16} />
+                {i.description}
               </button>
             ))}
           </div>
@@ -907,8 +909,8 @@ export function GroupForm({
       <form ref={form} onSubmit={submit} onInput={clear} noValidate>
         <div className="emoji-row">
           {GROUP_EMOJIS.map((c) => (
-            <button type="button" key={c} className={c === emoji ? 'active' : ''} onClick={() => setEmoji(c)}>
-              {c}
+            <button type="button" key={c} className={c === emoji ? 'active' : ''} aria-label={glyphName(c)} aria-pressed={c === emoji} onClick={() => setEmoji(c)}>
+              <Glyph of={c} />
             </button>
           ))}
         </div>

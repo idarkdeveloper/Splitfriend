@@ -136,7 +136,7 @@ export const CATEGORIES = [
 ]
 export const categoryLabel = (emoji?: string) => CATEGORIES.find((c) => c.emoji === emoji)?.label ?? 'General'
 
-export const GROUP_EMOJIS = ['👥', '🏠', '🏕️', '✈️', '🍽️', '🎉', '💼', '❤️']
+export const GROUP_EMOJIS = ['👥', '🏠', '🏕️', '✈️', '🍽️', '🎉', '💼', '❤️', '🏔️']
 
 /** True when the parsed value looks like a Splitfriend backup. */
 export function isBackup(v: unknown): v is AppState {
