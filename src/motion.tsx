@@ -14,10 +14,25 @@ export const buzz = (pattern: number | number[] = 10) => {
 
 export type Nav = 'forward' | 'back' | 'tab' | 'swap' | 'theme'
 
+/** How far down a tab was scrolled when a screen was opened from it, so Back returns to the same place. */
+let leftAt: number | null = null
+/** Where the app itself last moved the page to; the scroll this causes is not the person scrolling. */
+let jumpedTo: number | null = null
+
 /** Runs a change inside a view transition so the old and new screens animate between each other. */
 export function transition(kind: Nav, change: () => void) {
+  if (kind === 'forward') leftAt ??= window.scrollY
+  const apply = () => {
+    flushSync(change)
+    if (kind === 'forward') window.scrollTo(0, 0)
+    else if (kind === 'tab' || kind === 'back') {
+      window.scrollTo(0, kind === 'back' ? (leftAt ?? 0) : 0)
+      leftAt = null
+    }
+    if (kind !== 'swap' && kind !== 'theme') jumpedTo = window.scrollY
+  }
   const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } }
-  if (!doc.startViewTransition || reducedMotion()) return change()
+  if (!doc.startViewTransition || reducedMotion()) return apply()
   const root = document.documentElement
   root.dataset.nav = kind
   root.classList.remove('bar-away')
@@ -25,10 +40,7 @@ export function transition(kind: Nav, change: () => void) {
     if (root.dataset.nav === kind) delete root.dataset.nav
   }
   doc
-    .startViewTransition(() => {
-      flushSync(change)
-      if (kind === 'forward' || kind === 'tab') window.scrollTo(0, 0)
-    })
+    .startViewTransition(apply)
     .finished.then(done, done)
 }
 
@@ -298,6 +310,14 @@ export function useHidingBar() {
     const root = document.documentElement
     const onScroll = () => {
       const y = window.scrollY
+      if (jumpedTo !== null) {
+        const ours = Math.abs(y - jumpedTo) < 2
+        jumpedTo = null
+        if (ours) {
+          last = y
+          return root.classList.remove('bar-away')
+        }
+      }
       const end = y + window.innerHeight >= document.documentElement.scrollHeight - 24
       if (y < 60 || y < last - 6 || end) root.classList.remove('bar-away')
       else if (y > last + 6) root.classList.add('bar-away')

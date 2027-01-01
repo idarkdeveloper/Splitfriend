@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ME, parseResetProof, diffRows, isEmptyDiff, mergeLocal, remapLocalIds, toLocal, toRows, type Rows } from './sync'
+import { ME, newInviteCode, parseResetProof, readInviteCode, diffRows, isEmptyDiff, mergeLocal, remapLocalIds, toLocal, toRows, type Rows } from './sync'
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001' // user ids
 const B = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -181,5 +181,14 @@ describe('newer entry fields', () => {
     expect(wanted.entries[0]).toMatchObject({ repeat: 'monthly', payers: { [selfA]: 4000, [maya]: 5000 }, receipt: 'x.jpg', comments: [{ by: selfA, text: 'ok' }] })
     expect(diffRows(base, wanted).entries.update).toHaveLength(1)
     expect(toLocal(wanted, A).entries[0]).toMatchObject({ repeat: 'monthly', payers: { [ME]: 4000, [maya]: 5000 }, comments: [{ by: ME }] })
+  })
+})
+
+describe('readInviteCode', () => {
+  it('accepts codes however they are typed or pasted', () => {
+    for (const typed of ['ABCD2345', 'abcd2345', ' ABCD 2345 ', 'ABCD-2345', 'a b c d 2 3 4 5']) expect(readInviteCode(typed)).toBe('ABCD2345')
+    const code = newInviteCode()
+    expect(readInviteCode(`Join our group "Expenses 2026" on Splitfriend. Install the app and enter invite code ${code}`)).toBe(code)
+    expect(readInviteCode('')).toBe('')
   })
 })

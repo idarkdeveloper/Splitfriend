@@ -731,6 +731,19 @@ export function ExpenseForm({
   )
 }
 
+/** A password box whose contents can be shown while typing. */
+export function PasswordInput({ value, onChange, autoComplete }: { value: string; onChange: (v: string) => void; autoComplete: 'new-password' | 'current-password' }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <span className="password">
+      <input type={shown ? 'text' : 'password'} autoComplete={autoComplete} autoCapitalize="none" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />
+      <button type="button" className="link" aria-pressed={shown} aria-label={shown ? 'Hide password' : 'Show password'} onClick={() => setShown(!shown)}>
+        {shown ? 'Hide' : 'Show'}
+      </button>
+    </span>
+  )
+}
+
 /** Someone's own payment details, with a button to copy them into a banking app. */
 export function PayInfo({ name, info }: { name: string; info: string }) {
   const [copied, setCopied] = useState<boolean | null>(null)

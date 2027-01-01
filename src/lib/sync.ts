@@ -343,6 +343,16 @@ export function mergeLocal(remote: LocalData, local: LocalData): LocalData {
   }
 }
 
+/**
+ * The code in whatever was typed or pasted: spaces, dashes and small letters are fine,
+ * and so is the whole invite message, where the code comes last.
+ */
+export function readInviteCode(text: string): string {
+  const upper = text.toUpperCase()
+  const packed = upper.replace(/[^A-Z0-9]/g, '')
+  return packed.length <= 8 ? packed : (upper.match(/\b[A-HJ-NP-Z2-9]{8}\b/g)?.at(-1) ?? packed)
+}
+
 export const newInviteCode = () => {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => alphabet[b % alphabet.length]).join('')

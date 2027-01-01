@@ -2,9 +2,9 @@ import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { App as NativeApp } from '@capacitor/app'
 import { advanceRepeats, balancesWith, csvCell, groupTransfers, monthlyShare, netBalances, nextRepeatDate, paidShares, parseCents, toCsv, type Entry, type Transfer } from './lib/money'
-import { Empty, ExpenseForm, GroupForm, PayInfo, SettleForm, Sheet, type Ctx } from './forms'
+import { Empty, ExpenseForm, GroupForm, PasswordInput, PayInfo, SettleForm, Sheet, type Ctx } from './forms'
 import { receiptUrl, uploadReceipt, useCloud, type Cloud, type JoinChoice } from './cloud'
-import { newInviteCode, type DefaultSplit } from './lib/sync'
+import { newInviteCode, readInviteCode, type DefaultSplit } from './lib/sync'
 import { mergePeople, mergeTargets } from './lib/people'
 import { whatChanged, type Change } from './lib/history'
 import { balancePicture } from './lib/picture'
@@ -89,6 +89,40 @@ const Actions = createContext<{ remove: (ids: string[]) => void; edit: (e: Entry
 })
 
 const GOOD_NEWS = /added|recorded|updated|restored|joined|changed|downloaded|copied|combined/i
+
+// Choices made on a tab, kept while a friend or group opened from it is on screen.
+const kept = new Map<string, unknown>()
+
+function useKept<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => (kept.has(key) ? (kept.get(key) as T) : initial))
+  useEffect(() => void kept.set(key, value), [key, value])
+  return [value, setValue] as const
+}
+
+/** How many rows of a long list are drawn at first, and added each time its end comes near. */
+const PAGE = 50
+
+/** Draws a long list in parts. Put `more` after the rows; `resetKey` starts over, for example on a new search. */
+function usePages(total: number, resetKey: string) {
+  const [pages, setPages] = useState({ key: resetKey, count: PAGE })
+  const count = pages.key === resetKey ? pages.count : PAGE
+  const end = useRef<HTMLButtonElement>(null)
+  const next = () => setPages({ key: resetKey, count: count + PAGE })
+  const nextRef = useRef(next)
+  nextRef.current = next
+  useEffect(() => {
+    if (!end.current) return
+    const watch = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && nextRef.current(), { rootMargin: '800px' })
+    watch.observe(end.current)
+    return () => watch.disconnect()
+  }, [count, total, resetKey])
+  const more = count < total && (
+    <button ref={end} className="link" onClick={next}>
+      Show more
+    </button>
+  )
+  return { count, more }
+}
 
 // Last value each counter showed, so a number only rolls when it actually changes (and once on first load).
 const counted = new Map<string, number>()
@@ -222,7 +256,8 @@ export default function App() {
   // Joining with an invite code: turn on guest sync if needed, use the code, and ask who you are when the group knows names.
   const [join, setJoin] = useState<Join | null>(null)
   const [joinError, setJoinError] = useState('')
-  const startJoin = async (code: string) => {
+  const startJoin = async (typed: string) => {
+    const code = readInviteCode(typed)
     setJoinError('')
     setJoin({ code, phase: 'waiting' })
     const problem = cloud.signedIn ? null : await cloud.startGuest()
@@ -589,7 +624,7 @@ export default function App() {
                   </b>
                 )}
               </span>
-              {label}
+              <span className="tab-label">{label}</span>
             </button>
             </Fragment>
           ))}
@@ -990,7 +1025,7 @@ function Friends({ state, currencyIn, onOpen, onAdd }: ViewCtx & { onOpen: (id: 
   const money = makeFormatter(currency)
   const total = owed - owe
   const overall = (cents: number, amount: string) => (cents === 0 ? 'You are all settled up' : cents > 0 ? `You get back ${amount}` : `You pay back ${amount}`)
-  const [filter, setFilter] = useState<'all' | 'owed' | 'owe' | 'settled'>('all')
+  const [filter, setFilter] = useKept<'all' | 'owed' | 'owe' | 'settled'>('friends-filter', 'all')
   const shownFriends = friends.filter((f) => (filter === 'all' ? true : filter === 'owed' ? f.nets.some(([, c]) => c > 0) : filter === 'owe' ? f.nets.some(([, c]) => c < 0) : f.nets.length === 0))
   const shownTotal = useCountUp(`total-${currency}`, Math.abs(total))
   const shownOwed = useCountUp(`owed-${currency}`, owed)
@@ -1169,7 +1204,7 @@ function FriendView({
                   </button>
                 )}
                 <Balance cents={cents} money={moneyIn(group.id)} />
-                <button className="btn small ghost" onClick={() => onSettle(group, transfer!)}>
+                <button className="btn small quiet" onClick={() => onSettle(group, transfer!)}>
                   Settle
                 </button>
               </li>
@@ -1244,7 +1279,7 @@ function Groups({ state, moneyIn, onOpen, onNew }: ViewCtx & { onOpen: (id: stri
   const isSettled = (g: Group) => state.entries.some((e) => e.groupId === g.id) && groupTransfers(state.entries, g.id, g.simplify !== false).length === 0
   const groups = all.filter((g) => !isSettled(g))
   const settled = all.filter(isSettled)
-  const [showSettled, setShowSettled] = useState(false)
+  const [showSettled, setShowSettled] = useKept('settled-groups', false)
   const row = (g: Group) => {
     const net = Object.values(balancesWith(state.entries, [g.id], ME, exactGroups(state))).reduce((a, b) => a + b, 0)
     return (
@@ -1364,6 +1399,7 @@ function EntryList({
       (!only.person || only.person in paidShares(e) || only.person in e.splits) &&
       inPeriod(e.date),
   )
+  const { count, more } = usePages(shown.length, `${q}|${only.category}|${only.person}|${only.period}`)
   const usedCategories = CATEGORIES.filter((c) => entries.some((e) => e.kind === 'expense' && (e.category ?? '🧾') === c.emoji))
   const usedPeople = state.people.filter((p) => entries.some((e) => p.id in paidShares(e) || p.id in e.splits))
   return (
@@ -1446,7 +1482,8 @@ function EntryList({
           )}
         </Empty>
       ) : (
-        byMonth(shown).map(([month, items]) => (
+        <>
+        {byMonth(shown.slice(0, count)).map(([month, items]) => (
           <section key={month}>
             <h3 className="list-head">{monthLabel(month)}</h3>
             <ul className="list">
@@ -1469,7 +1506,9 @@ function EntryList({
               ))}
             </ul>
           </section>
-        ))
+        ))}
+        {more}
+        </>
       )}
       {picking &&
         createPortal(
@@ -1682,7 +1721,7 @@ function GroupView({
                   </span>
                   <small className={t.to === ME ? 'pos' : t.from === ME ? 'neg' : ''}>{money(t.amount)}</small>
                 </span>
-                <button className="btn small ghost" onClick={() => onSettle(t)}>
+                <button className="btn small quiet" onClick={() => onSettle(t)}>
                   Settle
                 </button>
               </li>
@@ -2689,7 +2728,7 @@ function SyncCard({ cloud, notify, join }: { cloud: Cloud; notify: (text: string
             </label>
             <label className="field">
               New password
-              <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              <PasswordInput autoComplete="new-password" value={password} onChange={setPassword} />
             </label>
           </>
         )}
@@ -2749,7 +2788,7 @@ function SyncCard({ cloud, notify, join }: { cloud: Cloud; notify: (text: string
         </label>
         <label className="field">
           Password
-          <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput autoComplete="current-password" value={password} onChange={setPassword} />
         </label>
         {note}
         <div className="actions">
@@ -2866,7 +2905,7 @@ function SyncCard({ cloud, notify, join }: { cloud: Cloud; notify: (text: string
               </label>
               <label className="field">
                 Choose a password
-                <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                <PasswordInput autoComplete="new-password" value={password} onChange={setPassword} />
               </label>
             </>
           )}

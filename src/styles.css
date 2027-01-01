@@ -289,12 +289,15 @@ main {
 }
 
 .hero-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* Side by side while both amounts fit on one line, stacked when larger text needs the room. */
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 
 .hero-split div {
+  flex: 1 1 0;
+  min-width: min-content;
   padding: var(--space-3);
   border-radius: var(--radius-m);
   background: rgb(255 255 255 / 0.14);
@@ -307,6 +310,7 @@ main {
 }
 
 .hero-split b {
+  white-space: nowrap;
   font-size: var(--text-l);
 }
 
@@ -645,7 +649,7 @@ section:first-of-type > .list-head {
   width: calc(100% - var(--space-5));
   max-width: 536px;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 28px;
@@ -2721,8 +2725,7 @@ a:focus-visible {
 }
 
 .cats.open {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  flex-wrap: wrap;
 }
 
 .cats button {
@@ -2733,6 +2736,8 @@ a:focus-visible {
   justify-content: center;
   gap: 2px;
   width: 80px;
+  /* Never narrower than its longest word, however large the text. */
+  min-width: min-content;
   min-height: 64px;
   padding: var(--space-1);
   border: 1.5px solid var(--line);
@@ -2746,6 +2751,7 @@ a:focus-visible {
 }
 
 .cats.open button {
+  flex: 1 1 76px;
   width: auto;
 }
 
@@ -3046,4 +3052,162 @@ a:focus-visible {
 
 :root {
   caret-color: var(--primary);
+}
+
+/* ---------- UI UX Pro Max tips (3.4) ---------- */
+.muted,
+.notice,
+.error,
+.comments li,
+.note-text {
+  line-height: 1.5;
+}
+
+/* A text button for actions that repeat on every row, so the main one stands out. */
+.btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--primary);
+}
+
+.btn.quiet:hover {
+  background: var(--tint);
+}
+
+.password {
+  position: relative;
+  display: block;
+}
+
+.field .password input {
+  padding-right: 72px;
+}
+
+.password .link {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  min-width: 56px;
+  margin: 0;
+  transform: translateY(-50%);
+  font-size: var(--text-s);
+}
+
+/* Larger text: let things wrap, and keep the bar's labels inside their places. */
+.section-head {
+  flex-wrap: wrap;
+}
+
+.section-head h2 {
+  flex: 1 1 auto;
+}
+
+.tab-label {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: min(var(--text-xs), 3.4vw);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cats-head {
+  flex-wrap: wrap;
+}
+
+/* Phone on its side: little height, plenty of width. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .sheet {
+    max-width: 760px;
+    max-height: 100dvh;
+  }
+
+  .grabber-zone {
+    display: none;
+  }
+
+  .form-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding-top: var(--space-1);
+    padding-bottom: calc(var(--space-1) + env(safe-area-inset-bottom));
+  }
+
+  .form-foot .error {
+    flex: 1;
+    margin: 0;
+    padding: var(--space-1) var(--space-3);
+  }
+
+  .form-foot .actions {
+    flex: 1;
+  }
+
+  .form-foot .btn {
+    min-height: 44px;
+    padding-block: var(--space-1);
+  }
+
+  .topbar {
+    min-height: 48px;
+    padding-block: 2px;
+  }
+
+  .tabs {
+    padding: 2px 6px;
+  }
+
+  .tabs::before {
+    display: none;
+  }
+
+  .tabs button:not(.fab) {
+    flex-direction: row;
+    justify-content: center;
+    gap: var(--space-1);
+    min-height: 44px;
+  }
+
+  .tabs .tab-icon {
+    width: 28px;
+  }
+
+  .tabs .tab-label {
+    font-size: var(--text-xs);
+  }
+
+  .tabs .fab {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.segments {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.segments.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.segments button {
+  overflow: hidden;
+  padding-inline: var(--space-1);
+  font-size: min(1rem, 4.2vw);
+  text-overflow: ellipsis;
+}
+
+/* Two fields side by side, or one above the other when larger text needs it. */
+.grid2 {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5em), 1fr));
+}
+
+.grid2 > *,
+.grid2 select,
+.grid2 input {
+  min-width: 0;
+}
+
+.row-main small {
+  white-space: normal;
 }
